@@ -1,0 +1,78 @@
+# python-release
+
+Composite actions for releasing a Python package from a version tag.
+They make the decisions in the AIBS Informatics release workflows: **Bump Version**, **Release** and **Tag Latest**.
+Each action runs one subcommand of [`release_tools.py`](release_tools.py), which holds the logic, and [`test_release_tools.py`](test_release_tools.py) tests it.
+
+## Actions
+
+| Action | Used by | What it does | Needs a checkout |
+| --- | --- | --- | --- |
+| [`next-version`](next-version/action.yml) | Bump Version | Works out the new version from `part` or `version`, and refuses one that is malformed, not newer, already tagged, or that would skip a pre-release's final version | Yes, with tags |
+| [`bump-summary`](bump-summary/action.yml) | Bump Version | Writes what the run pushed, or would push, to the run's summary | No |
+| [`describe-tag`](describe-tag/action.yml) | Release | Fails unless the run is on a release tag, and returns `version`, `version-tag`, `short-version` and `is-prerelease` | No |
+| [`rank-release`](rank-release/action.yml) | Release | Whether a tag is the highest final release, and the highest of its `X.Y` line, from the repository's tags through the API | No |
+| [`check-distribution`](check-distribution/action.yml) | Release | Fails unless a directory holds exactly the project's wheel and sdist at a version | Yes |
+| [`check-release`](check-release/action.yml) | Release | Whether the GitHub release already has its wheel and sdist, deleting assets a failed upload left behind | Yes |
+| [`check-latest`](check-latest/action.yml) | Tag Latest | Whether the `latest` git tag may move to a release tag, and the commit it points at | Yes, with tags |
+
+Each `action.yml` documents its inputs and outputs.
+
+## What a calling repository needs
+
+- Versions are canonical [PEP 440](https://peps.python.org/pep-0440/): `X.Y.Z` for a final release and `X.Y.Z{a|b|rc}N`, with N from 1, for a pre-release.
+  Release tags are `v<version>`.
+- `pyproject.toml` has `[project] name`, which `check-distribution` and `check-release` use for the file names.
+- `next-version` reads `current_version` from `[tool.bumpversion]`.
+  It also checks the new version against that section's `parse` pattern, so bump-my-version can write it.
+  This pattern accepts every version these actions pick:
+
+  ```toml
+  [tool.bumpversion]
+  parse = "^(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)(?:(?P<pre_l>a|b|rc)(?P<pre_n>\\d+))?$"
+  serialize = ["{major}.{minor}.{patch}{pre_l}{pre_n}", "{major}.{minor}.{patch}"]
+
+  [tool.bumpversion.parts.pre_l]
+  values = ["a", "b", "rc", "final"]
+  optional_value = "final"
+  first_value = "final"
+
+  [tool.bumpversion.parts.pre_n]
+  first_value = "1"
+  ```
+
+- The runner has `python3` 3.11 or newer, as `ubuntu-latest` does.
+  The script uses only the standard library, so no install step is needed.
+- `check-release` deletes release assets, so its job needs `contents: write`.
+
+## Example
+
+```yaml
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      VERSION: ${{ steps.version.outputs.version }}
+      IS_PRERELEASE: ${{ steps.version.outputs.is-prerelease }}
+    steps:
+      - name: Read the release tag
+        id: version
+        uses: AllenInstitute/aibs-informatics-github-actions/python-release/describe-tag@<sha> # v1.0.0
+```
+
+## What stays in the calling repository
+
+PyPI does not accept a reusable workflow as a trusted publisher ("Reusable workflows cannot currently be used as the workflow in a Trusted Publisher", in PyPI's troubleshooting docs).
+So the upload job, its `pypi` environment, and the workflow file named in the trusted publisher stay in the calling repository.
+These actions only make the decisions around it.
+
+## Developing
+
+From the repository root:
+
+```bash
+uv run ruff check && uv run ruff format --check && uv run mypy
+uv run pytest
+```
+
+CI also runs every action through `uses: ./python-release/<action>` against a small project and checks its outputs (the `smoke` job in `.github/workflows/ci.yml`).

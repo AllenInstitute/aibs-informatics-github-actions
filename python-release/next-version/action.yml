@@ -1,0 +1,32 @@
+name: Work out the next version
+
+description: |
+  The version Bump Version bumps to, from the calling repository's
+  [tool.bumpversion] current_version in pyproject.toml and its git tags. Refuses a version that is
+  malformed or not canonical PEP 440, not newer than the current one, already tagged, or not
+  matched by the project's bump-my-version `parse` pattern; a final-release part while on a
+  pre-release (1.2.0a1 -> patch would skip 1.2.0); and a pre-release part on a final release.
+  Needs the repository checked out, with its tags fetched.
+inputs:
+  part:
+    description: "major, minor, patch, premajor, preminor, prepatch, pre_n, pre_l or release. Ignored when version is set."
+    required: true
+  version:
+    description: "Exact new version (X.Y.Z or X.Y.Z{a|b|rc}N), instead of part"
+    required: false
+    default: ""
+outputs:
+  new-version:
+    description: "The new version, e.g. 1.2.0a1"
+    value: ${{ steps.run.outputs.new-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Work out the next version
+      id: run
+      shell: bash
+      env:
+        PART: ${{ inputs.part }}
+        VERSION_INPUT: ${{ inputs.version }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" next-version --part "$PART" --version "$VERSION_INPUT"
