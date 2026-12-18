@@ -39,8 +39,10 @@ PYPROJECT = Path("pyproject.toml")
 PHASES = ("a", "b", "rc")
 
 # No leading zeros and N >= 1, so every accepted version is already in canonical form and the
-# built files carry exactly this version.
-VERSION_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(a|b|rc)([1-9]\d*))?")
+# built files carry exactly this version. [0-9], not \d, which also matches non-ASCII digits
+# that int() would quietly convert (1.2.3\u0660 would become 1.2.30).
+_NUMBER = "(0|[1-9][0-9]*)"
+VERSION_RE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:(a|b|rc)([1-9][0-9]*))?")
 
 # Bump Version parts. From a final release: major, minor and patch give the next final
 # release, and premajor, preminor and prepatch give the first alpha of it (1.1.0 -> 1.2.0a1).
@@ -384,9 +386,15 @@ def check_bumpversion_accepts(config: dict, version: Version) -> None:
     pre-release parts would fail to bump to 1.2.0a1, or would bump to the wrong version.
     """
     pattern = config.get("parse")
-    if pattern and not re.search(pattern, str(version)):
+    if not pattern:
+        return
+    # As bump-my-version parses (re.VERBOSE, then search), keeping only the matched text: a match
+    # that leaves out part of the version means bump-my-version would write a different one.
+    match = re.compile(pattern, re.VERBOSE).search(str(version))
+    if match is None or match.group(0) != str(version):
         raise ReleaseError(
-            f"{version} does not match [tool.bumpversion] parse in pyproject.toml ({pattern}). "
+            f"{version} does not match [tool.bumpversion] parse in pyproject.toml "
+            f"({' '.join(pattern.split())}). "
             "See the python-release README for the configuration these actions need."
         )
 
@@ -398,6 +406,12 @@ def cmd_next_version(args: argparse.Namespace) -> None:
         print(f"::notice::Using version {args.version}; part '{args.part}' is ignored.")
     new = choose_next_version(current, args.part, args.version, git_tags())
     check_bumpversion_accepts(config, new)
+    if current.is_prerelease and new.final != current.final:
+        # Allowed, because abandoning a pre-release line can be deliberate, but easy to do by
+        # mistake (1.2.0a1 -> version 1.2.1 when patch was refused).
+        print(
+            f"::warning::{new} leaves {current.final} unreleased after its pre-release {current}."
+        )
     print(f"{current} -> {new}")
     set_outputs({"new-version": str(new)})
 
@@ -418,17 +432,19 @@ def remote_tags(repository: str) -> list[str]:
 
 def cmd_rank(args: argparse.Namespace) -> None:
     version = Version.from_tag(args.tag)
-    result = rank(args.tag, remote_tags(os.environ["GITHUB_REPOSITORY"]))
     if version.is_prerelease:
+        # Known without the other tags, so a tags API failure cannot block a pre-release.
         print(f"{args.tag}: a pre-release, never the highest release or the highest of its line")
-    else:
-        print(
-            f"{args.tag}: highest release {_tag_or_none(result.highest)} "
-            f"(is highest: {_bool(result.is_highest)}); "
-            f"highest of v{version.major}.{version.minor}.x "
-            f"{_tag_or_none(result.line_highest)} "
-            f"(is highest of its line: {_bool(result.is_line_highest)})"
-        )
+        set_outputs({"is-highest": "false", "is-line-highest": "false"})
+        return
+    result = rank(args.tag, remote_tags(os.environ["GITHUB_REPOSITORY"]))
+    print(
+        f"{args.tag}: highest release {_tag_or_none(result.highest)} "
+        f"(is highest: {_bool(result.is_highest)}); "
+        f"highest of v{version.major}.{version.minor}.x "
+        f"{_tag_or_none(result.line_highest)} "
+        f"(is highest of its line: {_bool(result.is_line_highest)})"
+    )
     set_outputs(
         {
             "is-highest": _bool(result.is_highest),

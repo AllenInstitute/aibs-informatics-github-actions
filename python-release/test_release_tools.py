@@ -496,3 +496,72 @@ def test_cli_check_release_fails_on_other_errors(repo, monkeypatch, capsys):
         "::error::Could not look up release v1.1.0: gh: Server Error (HTTP 502)"
         in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize("text", ["1.2.3\u0660", "1.2.1\u0661", "1.2.0a1\u0663"])
+def test_parse_refuses_non_ascii_digits(text):
+    with pytest.raises(ReleaseError, match="not X.Y.Z"):
+        Version.parse(text)
+
+
+def test_describe_tag_refuses_non_ascii_digits():
+    with pytest.raises(ReleaseError, match="Run this workflow from a release tag"):
+        release_tools.describe_tag("tag", "v1.2.3\u0660")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)",
+        r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)|(?P<x>\d+)\.(?P<y>\d+)\.(?P<z>\d+)a(?P<n>\d+)",
+    ],
+)
+def test_check_bumpversion_accepts_refuses_a_partial_match(pattern):
+    with pytest.raises(ReleaseError, match="does not match"):
+        release_tools.check_bumpversion_accepts({"parse": pattern}, Version.parse("1.2.0a1"))
+
+
+def test_check_bumpversion_accepts_a_verbose_pattern():
+    verbose = """
+      (?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)   # X.Y.Z
+      (?:(?P<pre_l>a|b|rc)(?P<pre_n>\\d+))?               # pre-release
+    """
+    release_tools.check_bumpversion_accepts({"parse": verbose}, Version.parse("1.2.0a1"))
+
+
+def test_cli_rank_a_pre_release_without_the_api(repo, monkeypatch):
+    def failing_gh_api(*args):
+        raise AssertionError(f"gh api called: {args}")
+
+    monkeypatch.setattr(release_tools, "gh_api", failing_gh_api)
+    assert release_tools.main(["rank", "v1.2.0a1"]) == 0
+    assert outputs(repo) == {"is-highest": "false", "is-line-highest": "false"}
+
+
+def test_parse_error_from_a_verbose_pattern_is_one_line():
+    verbose = """
+      (?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)   # X.Y.Z only
+    """
+    with pytest.raises(ReleaseError) as error:
+        release_tools.check_bumpversion_accepts({"parse": verbose}, Version.parse("1.2.0a1"))
+    assert "\n" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "current, version, warns",
+    [
+        ("1.2.0a1", "1.2.1", True),
+        ("1.2.0a1", "1.3.0a1", True),
+        ("1.2.0a1", "1.2.0rc1", False),
+        ("1.2.0a1", "1.2.0", False),
+        ("1.1.0", "1.3.0", False),
+    ],
+)
+def test_cli_next_version_warns_when_a_pre_release_line_is_left_unreleased(
+    repo, capsys, current, version, warns
+):
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace('"1.1.0"', f'"{current}"'))
+    assert release_tools.main(["next-version", "--part", "patch", "--version", version]) == 0
+    assert outputs(repo) == {"new-version": version}
+    assert ("::warning::" in capsys.readouterr().out) == warns
