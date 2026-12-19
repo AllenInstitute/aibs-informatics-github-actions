@@ -8,11 +8,11 @@ Each action runs one subcommand of [`release_tools.py`](release_tools.py), which
 
 | Action | Used by | What it does | Needs a checkout |
 | --- | --- | --- | --- |
-| [`next-version`](next-version/action.yml) | Bump Version | Works out the new version from `part` or `version`, and refuses one that is malformed, not newer, already tagged, or that would skip a pre-release's final version | Yes, with tags |
+| [`next-version`](next-version/action.yml) | Bump Version | Works out the new version from `part` or `version`, and refuses one that is malformed, not newer, already tagged, or that bump-my-version would write differently; refuses a final-release `part` on a pre-release, which would skip the pre-release's final version, and warns when an explicit `version` skips it | Yes, with tags |
 | [`bump-summary`](bump-summary/action.yml) | Bump Version | Writes what the run pushed, or would push, to the run's summary | No |
 | [`describe-tag`](describe-tag/action.yml) | Release | Fails unless the run is on a release tag, and returns `version`, `version-tag`, `short-version` and `is-prerelease` | No |
 | [`rank-release`](rank-release/action.yml) | Release | Whether a tag is the highest final release, and the highest of its `X.Y` line, from the repository's tags through the API | No |
-| [`check-distribution`](check-distribution/action.yml) | Release | Fails unless a directory holds exactly the project's wheel and sdist at a version | Yes |
+| [`check-distribution`](check-distribution/action.yml) | Release | Fails unless a directory holds exactly the project's wheel and sdist at a version, ignoring hidden files such as the `.gitignore` that `uv build` writes | Yes |
 | [`check-release`](check-release/action.yml) | Release | Whether the GitHub release already has its wheel and sdist, deleting assets a failed upload left behind | Yes |
 | [`check-latest`](check-latest/action.yml) | Tag Latest | Whether the `latest` git tag may move to a release tag, and the commit it points at | Yes, with tags |
 
@@ -24,8 +24,10 @@ Each `action.yml` documents its inputs and outputs.
   Release tags are `v<version>`.
 - `pyproject.toml` has `[project] name`, which `check-distribution` and `check-release` use for the file names.
 - `next-version` reads `current_version` from `[tool.bumpversion]`.
-  It also checks the new version against that section's `parse` pattern, so bump-my-version can write it.
-  This pattern accepts every version these actions pick:
+  It also checks that bump-my-version, with that section's `parse`, `serialize` and `parts` settings, would write the new version exactly.
+  bump-my-version does not report an error when it writes a different version: without the pre-release parts, it bumps to `1.2.0` and tags `v1.2.0` when asked for `1.2.0a1`.
+  Its defaults (an `X.Y.Z` pattern and format) only work for final releases.
+  This configuration writes every version these actions pick:
 
   ```toml
   [tool.bumpversion]

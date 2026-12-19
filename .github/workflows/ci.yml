@@ -69,6 +69,15 @@ jobs:
           [tool.bumpversion]
           current_version = "1.1.0"
           parse = "^(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)(?:(?P<pre_l>a|b|rc)(?P<pre_n>\\d+))?$"
+          serialize = ["{major}.{minor}.{patch}{pre_l}{pre_n}", "{major}.{minor}.{patch}"]
+
+          [tool.bumpversion.parts.pre_l]
+          values = ["a", "b", "rc", "final"]
+          optional_value = "final"
+          first_value = "final"
+
+          [tool.bumpversion.parts.pre_n]
+          first_value = "1"
           TOML
           git init -q
           for tag in v1.0.0 v1.1.0 v1.2.0a1; do
@@ -77,6 +86,8 @@ jobs:
           done
           mkdir dist
           touch dist/smoke_pkg-1.1.0-py3-none-any.whl dist/smoke_pkg-1.1.0.tar.gz
+          # As `uv build --out-dir dist` leaves it.
+          echo '*' > dist/.gitignore
 
       - name: next-version (minor)
         id: minor

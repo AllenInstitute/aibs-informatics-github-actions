@@ -24,6 +24,7 @@ import functools
 import json
 import os
 import re
+import string
 import subprocess
 import sys
 import tomllib
@@ -252,8 +253,18 @@ def dist_name(pyproject: Path) -> str:
 
 
 def check_distribution(directory: Path, dist: str, version: str) -> None:
-    """Refuses unless directory holds exactly one wheel and one sdist of dist at version."""
-    names = sorted(path.name for path in directory.iterdir()) if directory.is_dir() else []
+    """Refuses unless directory holds exactly one wheel and one sdist of dist at version.
+
+    Hidden entries are left out, as the shell glob dist/* leaves them out: uv build writes a
+    .gitignore into the output directory it creates. Anything other than a regular file is
+    listed with a note, so it matches neither name and is refused.
+    """
+    paths = directory.iterdir() if directory.is_dir() else []
+    names = sorted(
+        path.name if path.is_file() else f"{path.name} (not a file)"
+        for path in paths
+        if not path.name.startswith(".")
+    )
     wheels = [name for name in names if fnmatch(name, f"{dist}-{version}-*.whl")]
     sdist = f"{dist}-{version}.tar.gz"
     if len(wheels) != 1 or sdist not in names or len(names) != 2:
@@ -379,22 +390,77 @@ def find_release(repository: str, tag: str) -> dict | None:
     return None
 
 
-def check_bumpversion_accepts(config: dict, version: Version) -> None:
-    """Refuses a version that the project's bump-my-version `parse` pattern does not match.
+# bump-my-version's own defaults, used when [tool.bumpversion] leaves parse or serialize out.
+BUMPVERSION_DEFAULT_PARSE = r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
+BUMPVERSION_DEFAULT_SERIALIZE = ["{major}.{minor}.{patch}"]
 
-    bump-my-version writes the version with this pattern, so a project whose pattern lacks the
-    pre-release parts would fail to bump to 1.2.0a1, or would bump to the wrong version.
+
+def _bumpversion_optional_value(part: dict) -> str:
+    """A part's optional value, which bump-my-version also uses for a part that parsed empty."""
+    if "values" in part:
+        return str(part.get("optional_value", part["values"][0]))
+    return str(part.get("optional_value") or part.get("first_value") or 0)
+
+
+def bumpversion_serialize(config: dict, values: dict[str, str]) -> str:
+    """The version bump-my-version (1.x) writes for parsed part values, as its serialize() does.
+
+    Of the serialize formats that use only the version's parts, it prefers one that has every
+    part not at its optional value, then the one with the fewest parts, then the first. Formats
+    that use other context, such as {now} or SCM fields, are left out: these versions need none.
     """
-    pattern = config.get("parse")
-    if not pattern:
-        return
+    parts = config.get("parts", {})
+    rendered: dict[str, object] = {}
+    required = set()
+    for name, value in values.items():
+        optional = _bumpversion_optional_value(parts.get(name, {}))
+        value = value or optional
+        # As bump-my-version formats a part: as an int when it is one, so {pre_n:02} works.
+        rendered[name] = int(value) if value.isdigit() else value
+        if value != optional:
+            required.add(name)
+    candidates = []
+    for order, form in enumerate(config.get("serialize") or BUMPVERSION_DEFAULT_SERIALIZE):
+        labels = {field for _, field, _, _ in string.Formatter().parse(form) if field}
+        if labels <= rendered.keys():
+            candidates.append((not required <= labels, len(labels), order, form))
+    if not candidates:
+        raise ReleaseError(
+            "No [tool.bumpversion] serialize format in pyproject.toml uses only the parse "
+            "pattern's parts. See the python-release README for the configuration these "
+            "actions need."
+        )
+    return min(candidates)[3].format(**rendered)
+
+
+def check_bumpversion_accepts(config: dict, version: Version) -> None:
+    """Refuses a version that bump-my-version would not write exactly as given.
+
+    `bump-my-version bump --new-version` parses the version with the project's `parse`
+    pattern and writes it back with one of its `serialize` formats, both defaulting to X.Y.Z.
+    It reports no error when the result differs: a project whose pattern or formats lack the
+    pre-release parts would bump to 1.2.0 and tag v1.2.0 when asked for 1.2.0a1.
+    """
+    configured = config.get("parse")
+    pattern = configured or BUMPVERSION_DEFAULT_PARSE
+    where = (
+        f"[tool.bumpversion] parse in pyproject.toml ({' '.join(configured.split())})"
+        if configured
+        else "bump-my-version's default parse pattern, as [tool.bumpversion] sets none"
+    )
     # As bump-my-version parses (re.VERBOSE, then search), keeping only the matched text: a match
     # that leaves out part of the version means bump-my-version would write a different one.
     match = re.compile(pattern, re.VERBOSE).search(str(version))
     if match is None or match.group(0) != str(version):
         raise ReleaseError(
-            f"{version} does not match [tool.bumpversion] parse in pyproject.toml "
-            f"({' '.join(pattern.split())}). "
+            f"{version} does not match {where}. "
+            "See the python-release README for the configuration these actions need."
+        )
+    written = bumpversion_serialize(config, match.groupdict(default=""))
+    if written != str(version):
+        raise ReleaseError(
+            f"bump-my-version would write {written}, not {version}: check [tool.bumpversion] "
+            "serialize in pyproject.toml. "
             "See the python-release README for the configuration these actions need."
         )
 

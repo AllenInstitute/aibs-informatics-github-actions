@@ -71,14 +71,93 @@ def test_ordering_matches_packaging():
         assert str(packaging_version.Version(text)) == text, "accepted versions must be canonical"
 
 
-# The [tool.bumpversion] parse pattern the python-release README asks for.
+# The [tool.bumpversion] configuration the python-release README asks for.
 PARSE = r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:(?P<pre_l>a|b|rc)(?P<pre_n>\d+))?$"
+SERIALIZE = ["{major}.{minor}.{patch}{pre_l}{pre_n}", "{major}.{minor}.{patch}"]
+PARTS = {
+    "pre_l": {
+        "values": ["a", "b", "rc", "final"],
+        "optional_value": "final",
+        "first_value": "final",
+    },
+    "pre_n": {"first_value": "1"},
+}
+README_CONFIG = {"parse": PARSE, "serialize": SERIALIZE, "parts": PARTS}
+README_TOML = f"""[tool.bumpversion]
+current_version = "1.1.0"
+parse = '{PARSE}'
+serialize = {json.dumps(SERIALIZE)}
+
+[tool.bumpversion.parts.pre_l]
+values = ["a", "b", "rc", "final"]
+optional_value = "final"
+first_value = "final"
+
+[tool.bumpversion.parts.pre_n]
+first_value = "1"
+"""
 
 
 @pytest.mark.parametrize("text", ORDERED)
 def test_check_bumpversion_accepts(text):
-    release_tools.check_bumpversion_accepts({"parse": PARSE}, Version.parse(text))
+    release_tools.check_bumpversion_accepts(README_CONFIG, Version.parse(text))
+
+
+@pytest.mark.parametrize("text", [v for v in ORDERED if not Version.parse(v).is_prerelease])
+def test_check_bumpversion_accepts_a_final_release_with_the_defaults(text):
     release_tools.check_bumpversion_accepts({}, Version.parse(text))
+
+
+@pytest.mark.parametrize("text", [v for v in ORDERED if Version.parse(v).is_prerelease])
+def test_check_bumpversion_accepts_refuses_a_pre_release_with_the_default_parse(text):
+    # With no parse, bump-my-version's X.Y.Z pattern takes 1.2.0 out of 1.2.0a1 and writes that.
+    with pytest.raises(ReleaseError, match="does not match bump-my-version's default parse"):
+        release_tools.check_bumpversion_accepts({}, Version.parse(text))
+
+
+@pytest.mark.parametrize("config", [{"parse": PARSE}, {"parse": PARSE, "parts": PARTS}])
+def test_check_bumpversion_accepts_refuses_a_pre_release_with_the_default_serialize(config):
+    # The parse pattern has the pre-release parts, but bump-my-version writes the only format
+    # it has, {major}.{minor}.{patch}, without an error.
+    release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
+    with pytest.raises(ReleaseError, match="would write 1.2.0, not 1.2.0a1: check .* serialize"):
+        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0a1"))
+
+
+@pytest.mark.parametrize(
+    "serialize, text",
+    [
+        # bump-my-version prefers a format with every part not at its optional value, then the
+        # fewest parts, then the first, so the order of these formats does not matter.
+        (list(reversed(SERIALIZE)), "1.2.0a1"),
+        (list(reversed(SERIALIZE)), "1.2.0"),
+        (["{major}.{minor}.{patch}{pre_l}{pre_n}"], "1.2.0a1"),
+    ],
+)
+def test_check_bumpversion_accepts_other_serialize_formats(serialize, text):
+    config = {**README_CONFIG, "serialize": serialize}
+    release_tools.check_bumpversion_accepts(config, Version.parse(text))
+
+
+@pytest.mark.parametrize(
+    "serialize, text, written",
+    [
+        # Only format, so a final release gets the optional values written out.
+        (["{major}.{minor}.{patch}{pre_l}{pre_n}"], "1.2.0", "1.2.0final1"),
+        # Fewer parts, and patch 0 is at its optional value, so 1.2.0 is written as 1.2.
+        (["{major}.{minor}", *SERIALIZE], "1.2.0", "1.2"),
+    ],
+)
+def test_check_bumpversion_accepts_refuses_what_bump_my_version_rewrites(serialize, text, written):
+    config = {**README_CONFIG, "serialize": serialize}
+    with pytest.raises(ReleaseError, match=f"would write {written}, not {text}"):
+        release_tools.check_bumpversion_accepts(config, Version.parse(text))
+
+
+def test_check_bumpversion_accepts_refuses_formats_with_unknown_parts():
+    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{build}"]}
+    with pytest.raises(ReleaseError, match="No \\[tool.bumpversion\\] serialize format"):
+        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
 
 
 def test_check_bumpversion_accepts_refuses_a_pattern_without_pre_releases():
@@ -250,6 +329,8 @@ def test_dist_name(tmp_path):
     "files, ok",
     [
         (["pkg-1.2.0-py3-none-any.whl", "pkg-1.2.0.tar.gz"], True),
+        # uv build writes a .gitignore into the output directory it creates.
+        (["pkg-1.2.0-py3-none-any.whl", "pkg-1.2.0.tar.gz", ".gitignore"], True),
         (["pkg-1.2.0a1-py3-none-any.whl", "pkg-1.2.0a1.tar.gz"], False),  # other version
         (["pkg-1.2.0-py3-none-any.whl"], False),
         (["pkg-1.2.0.tar.gz"], False),
@@ -273,6 +354,13 @@ def test_check_distribution(tmp_path, files, ok):
     else:
         with pytest.raises(ReleaseError, match="Expected exactly pkg-1.2.0-"):
             release_tools.check_distribution(tmp_path, "pkg", "1.2.0")
+
+
+def test_check_distribution_refuses_directories(tmp_path):
+    (tmp_path / "pkg-1.2.0-py3-none-any.whl").mkdir()
+    (tmp_path / "pkg-1.2.0.tar.gz").mkdir()
+    with pytest.raises(ReleaseError, match="found: pkg-1.2.0-py3-none-any.whl \\(not a file\\)"):
+        release_tools.check_distribution(tmp_path, "pkg", "1.2.0")
 
 
 def make_release(*assets, draft=False):
@@ -352,10 +440,7 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
     git(root, "init", "-q")
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "my-pkg"\n\n[tool.bumpversion]\ncurrent_version = "1.1.0"\n'
-        f"parse = '{PARSE}'\n"
-    )
+    (root / "pyproject.toml").write_text(f'[project]\nname = "my-pkg"\n\n{README_TOML}')
     for tag in ["v1.0.0", "v1.1.0", "v1.2.0a1"]:
         git(root, "commit", "-q", "--allow-empty", "-m", tag)
         git(root, "tag", tag)
@@ -376,6 +461,19 @@ def test_cli_next_version(repo, capsys):
     assert release_tools.main(["next-version", "--part", "minor"]) == 0
     assert outputs(repo) == {"new-version": "1.2.0"}
     assert "1.1.0 -> 1.2.0" in capsys.readouterr().out
+
+
+def test_cli_next_version_pre_release(repo):
+    assert release_tools.main(["next-version", "--part", "prepatch"]) == 0
+    assert outputs(repo) == {"new-version": "1.1.1a1"}
+
+
+def test_cli_next_version_refuses_a_pre_release_bump_my_version_would_not_write(repo, capsys):
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace("serialize = ", "# serialize = "))
+    assert release_tools.main(["next-version", "--part", "prepatch"]) == 1
+    assert "::error::bump-my-version would write 1.1.1, not 1.1.1a1" in capsys.readouterr().out
+    assert outputs(repo) == {}
 
 
 def test_cli_next_version_refuses_an_existing_tag(repo, capsys):
@@ -526,7 +624,8 @@ def test_check_bumpversion_accepts_a_verbose_pattern():
       (?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)   # X.Y.Z
       (?:(?P<pre_l>a|b|rc)(?P<pre_n>\\d+))?               # pre-release
     """
-    release_tools.check_bumpversion_accepts({"parse": verbose}, Version.parse("1.2.0a1"))
+    config = {**README_CONFIG, "parse": verbose}
+    release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0a1"))
 
 
 def test_cli_rank_a_pre_release_without_the_api(repo, monkeypatch):

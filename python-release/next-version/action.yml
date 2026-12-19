@@ -3,8 +3,9 @@ name: Work out the next version
 description: |
   The version Bump Version bumps to, from the calling repository's
   [tool.bumpversion] current_version in pyproject.toml and its git tags. Refuses a version that is
-  malformed or not canonical PEP 440, not newer than the current one, already tagged, or not
-  matched by the project's bump-my-version `parse` pattern; a final-release part while on a
+  malformed or not canonical PEP 440, not newer than the current one, already tagged, or that
+  bump-my-version would write differently with the project's `parse` and `serialize` settings
+  (or bump-my-version's X.Y.Z defaults, where they are left out); a final-release part while on a
   pre-release (1.2.0a1 -> patch would skip 1.2.0); and a pre-release part on a final release.
   Needs the repository checked out, with its tags fetched.
 inputs:
