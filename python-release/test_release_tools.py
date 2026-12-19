@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -146,12 +147,53 @@ def test_check_bumpversion_accepts_other_serialize_formats(serialize, text):
         (["{major}.{minor}.{patch}{pre_l}{pre_n}"], "1.2.0", "1.2.0final1"),
         # Fewer parts, and patch 0 is at its optional value, so 1.2.0 is written as 1.2.
         (["{major}.{minor}", *SERIALIZE], "1.2.0", "1.2"),
+        # A format spec applies to a part whose value int() takes.
+        (
+            ["{major}.{minor}.{patch}{pre_l}{pre_n:02}", "{major}.{minor}.{patch}"],
+            "1.2.0a1",
+            "1.2.0a01",
+        ),
+        # !s and !r write the repr of bump-my-version's VersionComponent, not the value.
+        (
+            ["{major!s}.{minor}.{patch}"],
+            "1.2.0",
+            "<bumpversion.VersionPart:NumericFunction:1>.2.0",
+        ),
+        (
+            ["{major}.{minor}.{patch}{pre_l!r}{pre_n}", "{major}.{minor}.{patch}"],
+            "1.2.0a1",
+            "1.2.0<bumpversion.VersionPart:ValuesFunction:a>1",
+        ),
     ],
 )
 def test_check_bumpversion_accepts_refuses_what_bump_my_version_rewrites(serialize, text, written):
     config = {**README_CONFIG, "serialize": serialize}
-    with pytest.raises(ReleaseError, match=f"would write {written}, not {text}"):
+    with pytest.raises(ReleaseError, match=f"would write {re.escape(written)}, not {text}"):
         release_tools.check_bumpversion_accepts(config, Version.parse(text))
+
+
+@pytest.mark.parametrize("text", ["1.2.0a1", "2.0.0b10"])
+def test_check_bumpversion_accepts_ignores_a_format_spec_on_a_non_numeric_part(text):
+    # bump-my-version writes a value that int() refuses as it is, without the format spec.
+    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{patch}{pre_l:>2}{pre_n}"]}
+    release_tools.check_bumpversion_accepts(config, Version.parse(text))
+
+
+@pytest.mark.parametrize("text", ["1.2.0", "1.2.3", "1.2.0a1"])
+def test_check_bumpversion_accepts_an_empty_values_list_as_a_numeric_part(text):
+    # bump-my-version treats values = [] like no values: the part counts up from 0.
+    parts = {**PARTS, "major": {"values": []}, "patch": {"values": []}}
+    release_tools.check_bumpversion_accepts({**README_CONFIG, "parts": parts}, Version.parse(text))
+    if not Version.parse(text).is_prerelease:
+        release_tools.check_bumpversion_accepts(
+            {"parts": {"patch": {"values": []}}}, Version.parse(text)
+        )
+
+
+def test_check_bumpversion_accepts_refuses_a_format_bump_my_version_cannot_write():
+    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{patch:s}"]}
+    with pytest.raises(ReleaseError, match="bump-my-version cannot write .* Unknown format code"):
+        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
 
 
 def test_check_bumpversion_accepts_refuses_formats_with_unknown_parts():

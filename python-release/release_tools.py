@@ -397,9 +397,33 @@ BUMPVERSION_DEFAULT_SERIALIZE = ["{major}.{minor}.{patch}"]
 
 def _bumpversion_optional_value(part: dict) -> str:
     """A part's optional value, which bump-my-version also uses for a part that parsed empty."""
-    if "values" in part:
+    # bump-my-version treats an empty values list like none: the part is numeric.
+    if part.get("values"):
         return str(part.get("optional_value", part["values"][0]))
     return str(part.get("optional_value") or part.get("first_value") or 0)
+
+
+class _BumpversionComponent:
+    """A part's value as bump-my-version (1.x) puts it into a serialize format.
+
+    Its VersionComponent formats the value as an int when int() takes it, so {pre_n:02} works,
+    and otherwise as the raw value with the format spec ignored. It has no __str__, so the !s
+    and !r conversions write its repr.
+    """
+
+    def __init__(self, part: dict, value: str) -> None:
+        self.value = value
+        self.function = "ValuesFunction" if part.get("values") else "NumericFunction"
+
+    def __format__(self, format_spec: str) -> str:
+        try:
+            number = int(self.value)
+        except ValueError:
+            return self.value
+        return format(number, format_spec)
+
+    def __repr__(self) -> str:
+        return f"<bumpversion.VersionPart:{self.function}:{self.value}>"
 
 
 def bumpversion_serialize(config: dict, values: dict[str, str]) -> str:
@@ -410,13 +434,13 @@ def bumpversion_serialize(config: dict, values: dict[str, str]) -> str:
     that use other context, such as {now} or SCM fields, are left out: these versions need none.
     """
     parts = config.get("parts", {})
-    rendered: dict[str, object] = {}
+    rendered: dict[str, _BumpversionComponent] = {}
     required = set()
     for name, value in values.items():
-        optional = _bumpversion_optional_value(parts.get(name, {}))
+        part = parts.get(name, {})
+        optional = _bumpversion_optional_value(part)
         value = value or optional
-        # As bump-my-version formats a part: as an int when it is one, so {pre_n:02} works.
-        rendered[name] = int(value) if value.isdigit() else value
+        rendered[name] = _BumpversionComponent(part, value)
         if value != optional:
             required.add(name)
     candidates = []
@@ -430,7 +454,14 @@ def bumpversion_serialize(config: dict, values: dict[str, str]) -> str:
             "pattern's parts. See the python-release README for the configuration these "
             "actions need."
         )
-    return min(candidates)[3].format(**rendered)
+    form = min(candidates)[3]
+    try:
+        return form.format(**rendered)
+    except (IndexError, ValueError) as error:
+        raise ReleaseError(
+            "bump-my-version cannot write a version with the [tool.bumpversion] serialize "
+            f"format {form!r} in pyproject.toml: {error}"
+        ) from None
 
 
 def check_bumpversion_accepts(config: dict, version: Version) -> None:
