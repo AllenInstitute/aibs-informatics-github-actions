@@ -1,0 +1,33 @@
+name: Check the latest tag's target
+
+description: |
+  Whether the `latest` git tag may move to a release tag. Fails for a pre-release, a malformed
+  tag or a tag that does not exist. When the tag is not the highest final release, it warns, or
+  with only-if-highest returns skip=true. Needs the repository checked out with its tags
+  (fetch-depth: 0).
+inputs:
+  tag:
+    description: "Final release tag to point `latest` at (vX.Y.Z)"
+    required: true
+  only-if-highest:
+    description: "'true' to leave `latest` alone unless the tag is the highest release"
+    required: false
+    default: "false"
+outputs:
+  commit-sha:
+    description: "The commit the tag points at"
+    value: ${{ steps.run.outputs.commit-sha }}
+  skip:
+    description: "'true' when only-if-highest is set and the tag is not the highest release"
+    value: ${{ steps.run.outputs.skip }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the latest tag's target
+      id: run
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        ONLY_IF_HIGHEST: ${{ inputs.only-if-highest }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" check-latest "$TAG" --only-if-highest "$ONLY_IF_HIGHEST"

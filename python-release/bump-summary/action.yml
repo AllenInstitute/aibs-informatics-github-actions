@@ -1,0 +1,23 @@
+name: Summarize the bump
+
+description: |
+  Writes what Bump Version did (or, for a dry run, would do) to the log and the run's summary,
+  with a note when the tag is a pre-release.
+inputs:
+  tag:
+    description: "The bump's tag, e.g. v1.2.0a1"
+    required: true
+  dry-run:
+    description: "'true' if nothing was pushed"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Summarize the bump
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" bump-summary "$TAG" --dry-run "$DRY_RUN"

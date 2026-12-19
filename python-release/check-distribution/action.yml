@@ -1,0 +1,25 @@
+name: Check the distribution
+
+description: |
+  Fails unless the directory holds exactly one wheel and one sdist of the calling repository's
+  project (its [project] name in pyproject.toml) at the given version, so a mismatched version
+  is never published. Hidden files, such as the .gitignore that `uv build` writes, are ignored.
+  Needs the repository checked out.
+inputs:
+  version:
+    description: "Expected version, without the leading v (e.g. 1.2.3)"
+    required: true
+  directory:
+    description: "Directory holding the sdist and wheel"
+    required: false
+    default: "dist"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the distribution files
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        DIST_DIR: ${{ inputs.directory }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" check-dist --version "$VERSION" --directory "$DIST_DIR"

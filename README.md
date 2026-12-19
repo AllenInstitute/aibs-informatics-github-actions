@@ -22,6 +22,12 @@ For example, `python-release/rank-release/action.yml`.
 
 Reusable workflows live directly in `.github/workflows/`, because GitHub does not read workflows from subdirectories there.
 
+## Actions
+
+| Group | Actions |
+| --- | --- |
+| [`python-release`](python-release/README.md) | Decisions for releasing a Python package from a version tag: the next version, reading a release tag, ranking tags, and checking the build, the GitHub release and the `latest` tag |
+
 ## Using an action
 
 Pin the action to a full commit SHA, and put the version in a comment after it:
@@ -71,6 +77,7 @@ Within one major version:
 Open a pull request against `main`.
 A code owner reviews it, and CI must pass before it merges.
 CI runs [actionlint](https://github.com/rhysd/actionlint) on every workflow.
+It also runs ruff, mypy and pytest on the Python code with Python 3.11 to 3.14, and runs each action against a small project to check its outputs.
 
 ## Security
 
