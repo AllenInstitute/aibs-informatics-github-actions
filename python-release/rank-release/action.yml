@@ -2,10 +2,11 @@ name: Rank the release tag
 
 description: |
   Whether a vX.Y.Z tag is the highest release tag, and the highest of its X.Y line, read from
-  the repository's tags through the API right now. Run it right before moving a `latest` marker,
-  so a re-run or an overlapping release never moves one backwards. Only final releases are
-  ranked: a pre-release tag (vX.Y.Z{a|b|rc}N) is never highest, and pre-release tags are left
-  out of the ranking. Needs no checkout.
+  the repository's tags through the API right now. The answer is a snapshot: run it right before
+  moving a `latest` marker, in the same job and concurrency group as the move, so that a re-run
+  or an overlapping release cannot move the marker backwards between the ranking and the move.
+  Only final releases are ranked: a pre-release tag (vX.Y.Z{a|b|rc}N) is never highest, and
+  pre-release tags are left out of the ranking. Needs no checkout.
 inputs:
   tag:
     description: "Release tag (vX.Y.Z, or vX.Y.Z{a|b|rc}N for a pre-release)"
