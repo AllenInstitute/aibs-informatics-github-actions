@@ -5,7 +5,8 @@ description: |
   the current version and works out the bump for part from the repository's own configuration,
   and then checks its answer. Refuses a version that is malformed or not canonical PEP 440, not
   newer than the current one, or already tagged; a final-release part while on a pre-release
-  (1.2.0a1 -> patch would skip 1.2.0); and a pre-release part on a final release.
+  (1.2.0a1 -> patch would skip 1.2.0); a pre-release part on a final release; and, when ref is
+  a release/X.Y.x branch, any version that is not X.Y.Z.
   Needs the repository checked out, with its tags fetched, and bump-my-version installed.
   It does not check that bump-my-version can write the new version: after the bump, check that
   the tag it created is v<new-version> (see the python-release README).
@@ -21,6 +22,10 @@ inputs:
     description: "Command that runs bump-my-version in the workspace, split into words as a shell would split it (no variable expansion). The default is where `uv sync` installs it."
     required: false
     default: ".venv/bin/bump-my-version"
+  ref:
+    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only X.Y.Z versions are allowed."
+    required: false
+    default: ${{ github.ref }}
 outputs:
   new-version:
     description: "The new version, e.g. 1.2.0a1"
@@ -36,4 +41,5 @@ runs:
         PART: ${{ inputs.part }}
         VERSION_INPUT: ${{ inputs.version }}
         BUMP_MY_VERSION: ${{ inputs.bump-my-version }}
-      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" next-version --part "$PART" --version "$VERSION_INPUT" --bump-my-version "$BUMP_MY_VERSION"
+        REF: ${{ inputs.ref }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" next-version --part "$PART" --version "$VERSION_INPUT" --bump-my-version "$BUMP_MY_VERSION" --ref "$REF"

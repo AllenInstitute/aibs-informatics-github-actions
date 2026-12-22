@@ -104,6 +104,8 @@ first_value = "1"
 # test_bump_my_version_answers checks it against the real bump-my-version.
 ANSWERS = {
     "1.1.0": {"major": "2.0.0", "minor": "1.2.0", "patch": "1.1.1", "pre_n": "1.1.0final2"},
+    "1.1.1a1": {"pre_n": "1.1.1a2"},
+    "1.1.1a2": {"pre_l": "1.1.1b1"},
     "1.2.0a1": {
         "major": "2.0.0",
         "minor": "1.3.0",
@@ -133,9 +135,11 @@ class FakeBumpMyVersion:
         return self.answers[args[1]]
 
 
-def choose(current, part, requested="", tags=(), answers=None):
+def choose(current, part, requested="", tags=(), answers=None, ref=""):
     show = FakeBumpMyVersion(current, answers)
-    new = release_tools.choose_next_version(Version.parse(current), part, requested, tags, show)
+    new = release_tools.choose_next_version(
+        Version.parse(current), part, requested, tags, show, ref
+    )
     return str(new), show.calls
 
 
@@ -244,6 +248,64 @@ def test_choose_next_version_refuses_an_existing_tag(part, requested):
     tags = ["v1.1.0", " v1.2.0a1", "v1.2.0\n", "latest"]
     with pytest.raises(ReleaseError, match="Tag v1.2.0(a1)? already exists"):
         choose("1.1.0", part, requested, tags)
+
+
+@pytest.mark.parametrize(
+    "current, part, requested, expected",
+    [
+        ("1.1.0", "patch", "", "1.1.1"),
+        ("1.1.0", "prepatch", "", "1.1.1a1"),
+        ("1.1.1a1", "pre_n", "", "1.1.1a2"),
+        ("1.1.1a2", "pre_l", "", "1.1.1b1"),
+        ("1.1.1a2", "release", "", "1.1.1"),
+        ("1.1.0", "patch", "1.1.5", "1.1.5"),
+        ("1.1.0", "patch", "1.1.1a1", "1.1.1a1"),
+        ("1.1.0", "patch", "1.1.1b2", "1.1.1b2"),
+        ("1.1.0", "patch", "1.1.1rc1", "1.1.1rc1"),
+    ],
+)
+def test_choose_next_version_allows_the_release_branchs_line(current, part, requested, expected):
+    new, _ = choose(current, part, requested, ref="refs/heads/release/1.1.x")
+    assert new == expected
+
+
+@pytest.mark.parametrize(
+    "part, requested, new",
+    [
+        ("major", "", "2.0.0"),
+        ("minor", "", "1.2.0"),
+        ("premajor", "", "2.0.0a1"),
+        # Refused as off the line, not as "Tag v1.2.0a1 already exists".
+        ("preminor", "", "1.2.0a1"),
+        ("patch", "1.2.0", "1.2.0"),
+        ("patch", "1.2.0a1", "1.2.0a1"),
+        ("patch", "2.0.0", "2.0.0"),
+    ],
+)
+def test_choose_next_version_refuses_another_line_on_a_release_branch(part, requested, new):
+    error = (
+        f"{new} is not a 1.1.Z version, and release/1.1.x releases only 1.1.Z versions. "
+        "Bump to a new minor or major version on the default branch."
+    )
+    with pytest.raises(ReleaseError, match=re.escape(error)):
+        choose("1.1.0", part, requested, ["v1.2.0a1"], ref="refs/heads/release/1.1.x")
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "refs/heads/main",
+        "refs/heads/develop",
+        "refs/heads/release/v1",
+        "refs/heads/release/01.1.x",
+        "refs/heads/release/1.1.x/fix",
+        "refs/tags/v1.0.0",
+        "",
+    ],
+)
+def test_choose_next_version_only_limits_release_x_y_x_branches(ref):
+    assert choose("1.1.0", "minor", ref=ref)[0] == "1.2.0"
+    assert choose("1.1.0", "patch", "2.0.0", ref=ref)[0] == "2.0.0"
 
 
 def test_read_current_version():
@@ -611,6 +673,14 @@ def test_cli_next_version_refuses(repo, capsys, args, error):
     assert next_version(*args) == 1
     assert error in capsys.readouterr().out
     assert outputs(repo) == {}
+
+
+def test_cli_next_version_passes_ref_to_the_release_branch_check(repo, capsys):
+    assert next_version("--part", "minor", "--ref", "refs/heads/release/1.1.x") == 1
+    assert "::error::1.2.0 is not a 1.1.Z version" in capsys.readouterr().out
+    assert outputs(repo) == {}
+    assert next_version("--part", "patch", "--ref", "refs/heads/release/1.1.x") == 0
+    assert outputs(repo) == {"new-version": "1.1.1"}
 
 
 def test_cli_next_version_refuses_a_non_canonical_answer(repo, capsys):

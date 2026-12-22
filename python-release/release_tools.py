@@ -47,6 +47,9 @@ PHASES = ("a", "b", "rc")
 _NUMBER = "(0|[1-9][0-9]*)"
 VERSION_RE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:(a|b|rc)([1-9][0-9]*))?")
 
+# A maintenance branch for the X.Y line, e.g. refs/heads/release/1.1.x.
+RELEASE_BRANCH_RE = re.compile(rf"refs/heads/release/{_NUMBER}\.{_NUMBER}\.x")
+
 # Bump Version parts. From a final release: major, minor and patch give the next final
 # release, and premajor, preminor and prepatch give the first alpha of it (1.1.0 -> 1.2.0a1).
 # From a pre-release: pre_n bumps N (a1 -> a2), pre_l moves to the next phase
@@ -193,16 +196,29 @@ def propose_version(current: Version, part: str, show: Show) -> Version:
 
 
 def choose_next_version(
-    current: Version, part: str, requested: str, existing_tags: Iterable[str], show: Show
+    current: Version,
+    part: str,
+    requested: str,
+    existing_tags: Iterable[str],
+    show: Show,
+    ref: str = "",
 ) -> Version:
     """The version Bump Version bumps to: requested if given, else current bumped by part.
 
     Refuses a version that is not newer than current under PEP 440 ordering, so a bump never
-    goes backwards, and a version whose tag already exists.
+    goes backwards; one outside X.Y when ref is a release/X.Y.x branch, so a maintenance
+    branch never releases the next minor or major version; and one whose tag already exists.
     """
     new = Version.parse(requested) if requested else propose_version(current, part, show)
     if new <= current:
         raise ReleaseError(f"{new} is not newer than the current version {current}.")
+    branch = RELEASE_BRANCH_RE.fullmatch(ref)
+    if branch and (new.major, new.minor) != (int(branch[1]), int(branch[2])):
+        line = f"{branch[1]}.{branch[2]}"
+        raise ReleaseError(
+            f"{new} is not a {line}.Z version, and release/{line}.x releases only {line}.Z "
+            "versions. Bump to a new minor or major version on the default branch."
+        )
     if new.tag in {tag.strip() for tag in existing_tags}:
         raise ReleaseError(f"Tag {new.tag} already exists.")
     return new
@@ -458,7 +474,7 @@ def cmd_next_version(args: argparse.Namespace) -> None:
     current = read_current_version(show)
     if args.version:
         print(f"::notice::Using version {args.version}; part '{args.part}' is ignored.")
-    new = choose_next_version(current, args.part, args.version, git_tags(), show)
+    new = choose_next_version(current, args.part, args.version, git_tags(), show, args.ref)
     if current.is_prerelease and new.final != current.final:
         # Allowed, because abandoning a pre-release line can be deliberate, but easy to do by
         # mistake (1.2.0a1 -> version 1.2.1 when patch was refused).
@@ -569,6 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BUMP_MY_VERSION,
         help="command that runs bump-my-version, split as a shell splits words",
     )
+    command.add_argument("--ref", default="", help="github.ref; on release/X.Y.x, only X.Y.Z")
     command.set_defaults(func=cmd_next_version)
 
     command = commands.add_parser("bump-summary", help="Bump Version: the run's summary")

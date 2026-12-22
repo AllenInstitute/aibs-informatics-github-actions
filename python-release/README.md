@@ -8,7 +8,7 @@ Each action runs one subcommand of [`release_tools.py`](release_tools.py), which
 
 | Action | Used by | What it does | Needs a checkout |
 | --- | --- | --- | --- |
-| [`next-version`](next-version/action.yml) | Bump Version | Asks the calling repository's bump-my-version for the new version from `part`, or takes `version`, and refuses one that is malformed, not newer or already tagged; refuses a final-release `part` on a pre-release, which would skip the pre-release's final version, and warns when an explicit `version` skips it | Yes, with tags and bump-my-version |
+| [`next-version`](next-version/action.yml) | Bump Version | Asks the calling repository's bump-my-version for the new version from `part`, or takes `version`, and refuses one that is malformed, not newer or already tagged; refuses a final-release `part` on a pre-release, which would skip the pre-release's final version, and warns when an explicit `version` skips it; on a `release/X.Y.x` branch (its `ref` input, by default `github.ref`), refuses any version that is not `X.Y.Z`, so the next minor or major version is bumped on the default branch | Yes, with tags and bump-my-version |
 | [`bump-summary`](bump-summary/action.yml) | Bump Version | Writes what the run pushed, or would push, to the run's summary | No |
 | [`describe-tag`](describe-tag/action.yml) | Release | Fails unless the run is on a release tag, and returns `version`, `version-tag`, `short-version` and `is-prerelease` | No |
 | [`rank-release`](rank-release/action.yml) | Release | Whether a tag is the highest final release, and the highest of its `X.Y` line, from the repository's tags through the API | No |

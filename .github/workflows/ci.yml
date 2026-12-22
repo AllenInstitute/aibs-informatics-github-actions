@@ -125,6 +125,19 @@ jobs:
         uses: ./actions/python-release/next-version
         with:
           part: pre_n
+      - name: next-version (minor on release/1.1.x, must fail)
+        id: line-minor
+        continue-on-error: true
+        uses: ./actions/python-release/next-version
+        with:
+          part: minor
+          ref: refs/heads/release/1.1.x
+      - name: next-version (patch on release/1.1.x)
+        id: line-patch
+        uses: ./actions/python-release/next-version
+        with:
+          part: patch
+          ref: refs/heads/release/1.1.x
       # With "{major}.{minor}" as the last serialize format, bump-my-version gives 1.2 for minor,
       # which next-version must refuse as not canonical.
       - name: Drop the patch number from the last serialize format
@@ -187,6 +200,8 @@ jobs:
           PREPATCH: ${{ steps.prepatch.outputs.new-version }}
           EXISTING: ${{ steps.existing.outcome }}
           PRE_N: ${{ steps.pre-n.outcome }}
+          LINE_MINOR: ${{ steps.line-minor.outcome }}
+          LINE_PATCH: ${{ steps.line-patch.outputs.new-version }}
           NON_CANONICAL: ${{ steps.non-canonical.outcome }}
           VERSION: ${{ steps.describe.outputs.version }}
           VERSION_TAG: ${{ steps.describe.outputs.version-tag }}
@@ -204,6 +219,8 @@ jobs:
           check "next-version (prepatch)" "$PREPATCH" 1.1.1a1
           check "next-version (existing tag)" "$EXISTING" failure
           check "next-version (pre_n on a final release)" "$PRE_N" failure
+          check "next-version (minor on release/1.1.x)" "$LINE_MINOR" failure
+          check "next-version (patch on release/1.1.x)" "$LINE_PATCH" 1.1.1
           check "next-version (non-canonical answer)" "$NON_CANONICAL" failure
           check "describe-tag version" "$VERSION" 1.2.0rc1
           check "describe-tag version-tag" "$VERSION_TAG" v1.2.0rc1
