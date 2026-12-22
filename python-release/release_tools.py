@@ -6,12 +6,14 @@ build is complete. Each action in this directory runs one subcommand, so the log
 where tests (test_release_tools.py) can cover it.
 
 It runs in the calling repository's checkout: pyproject.toml and the git tags are read from the
-working directory, and the GitHub API is called for $GITHUB_REPOSITORY.
+working directory, bump-my-version is run there, and the GitHub API is called for
+$GITHUB_REPOSITORY.
 
 Results are written as step outputs (key=value lines appended to $GITHUB_OUTPUT, or printed
 when that is unset). A refusal is printed as an ::error:: workflow command and exits 1.
 
 Standard library only, so the runner's python3 (3.11 or newer) runs it without an install step.
+next-version also runs the calling repository's own bump-my-version.
 
 Versions are PEP 440 in canonical form, limited to what this project releases: final releases
 X.Y.Z and pre-releases X.Y.Z{a|b|rc}N with N >= 1. Release tags are v<version>.
@@ -24,11 +26,11 @@ import functools
 import json
 import os
 import re
-import string
+import shlex
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from pathlib import Path
@@ -49,6 +51,8 @@ VERSION_RE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:(a|b|rc)([1-9][0-9]
 # release, and premajor, preminor and prepatch give the first alpha of it (1.1.0 -> 1.2.0a1).
 # From a pre-release: pre_n bumps N (a1 -> a2), pre_l moves to the next phase
 # (a2 -> b1 -> rc1 -> final), and release goes straight to the final release.
+# bump-my-version works out major, minor, patch, pre_n and pre_l, with the calling repository's
+# configuration (the python-release README shows one that gives these versions).
 FINAL_PARTS = ("major", "minor", "patch")
 START_PRE_PARTS = ("premajor", "preminor", "prepatch")
 PRE_PARTS = ("pre_n", "pre_l", "release")
@@ -141,49 +145,62 @@ def parse_tags(tags: Iterable[str]) -> list[Version]:
 # --- Bump Version -------------------------------------------------------------------------
 
 
-def increment(current: Version, part: str) -> Version:
-    """The version after current when bumping part."""
+# Runs `bump-my-version show <args>` in the calling repository and returns what it prints.
+Show = Callable[..., str]
+
+
+def read_current_version(show: Show) -> Version:
+    """The current version, as bump-my-version reads it from its configuration."""
+    output = show("current_version")
+    try:
+        return Version.parse(output)
+    except ReleaseError as error:
+        raise ReleaseError(f"bump-my-version's current_version: {error}") from None
+
+
+def propose_version(current: Version, part: str, show: Show) -> Version:
+    """The version after current when bumping part, as bump-my-version works it out.
+
+    Refuses a part that does not fit current before asking bump-my-version: a final-release
+    part on a pre-release would skip the pre-release's final version (1.2.0a1 -> patch gives
+    1.2.1), and a pre-release part on a final release gives X.Y.Zfinal2 (pre_n) or an error.
+    """
     if part in FINAL_PARTS or part in START_PRE_PARTS:
         if current.is_prerelease:
             raise ReleaseError(
                 f"{current} is a pre-release: use pre_n, pre_l or release, or set version."
             )
-        final_part = part.removeprefix("pre")
-        if final_part == "major":
-            new = Version(current.major + 1, 0, 0)
-        elif final_part == "minor":
-            new = Version(current.major, current.minor + 1, 0)
-        else:
-            new = Version(current.major, current.minor, current.patch + 1)
-        # A pre-release names the release it precedes, so it starts from the next version:
-        # 1.1.0a1 would sort before 1.1.0.
-        return replace(new, phase="a", number=1) if part in START_PRE_PARTS else new
-
-    if part in PRE_PARTS:
-        if current.phase is None or current.number is None:
+    elif part in PRE_PARTS:
+        if not current.is_prerelease:
             raise ReleaseError(
                 f"{current} is not a pre-release: start one with premajor, preminor or "
                 "prepatch, or set version (e.g. X.Y.Za1)."
             )
-        if part == "pre_n":
-            return replace(current, number=current.number + 1)
-        if part == "release" or current.phase == PHASES[-1]:
-            return current.final
-        # pre_l: the next phase, numbered from 1 again (a2 -> b1).
-        return replace(current, phase=PHASES[PHASES.index(current.phase) + 1], number=1)
+    else:
+        raise ReleaseError(f"Unknown part '{part}' (expected one of {', '.join(PARTS)}).")
 
-    raise ReleaseError(f"Unknown part '{part}' (expected one of {', '.join(PARTS)}).")
+    if part == "release":
+        return current.final
+    # A pre-release names the release it precedes, so premajor, preminor and prepatch start
+    # from the version major, minor or patch bumps to: 1.1.0a1 would sort before 1.1.0.
+    bump = part.removeprefix("pre") if part in START_PRE_PARTS else part
+    output = show("--increment", bump, "new_version")
+    try:
+        new = Version.parse(output)
+    except ReleaseError as error:
+        raise ReleaseError(f"bump-my-version bumps {current} by {bump}: {error}") from None
+    return replace(new, phase="a", number=1) if part in START_PRE_PARTS else new
 
 
 def choose_next_version(
-    current: Version, part: str, requested: str, existing_tags: Iterable[str]
+    current: Version, part: str, requested: str, existing_tags: Iterable[str], show: Show
 ) -> Version:
     """The version Bump Version bumps to: requested if given, else current bumped by part.
 
     Refuses a version that is not newer than current under PEP 440 ordering, so a bump never
     goes backwards, and a version whose tag already exists.
     """
-    new = Version.parse(requested) if requested else increment(current, part)
+    new = Version.parse(requested) if requested else propose_version(current, part, show)
     if new <= current:
         raise ReleaseError(f"{new} is not newer than the current version {current}.")
     if new.tag in {tag.strip() for tag in existing_tags}:
@@ -390,119 +407,58 @@ def find_release(repository: str, tag: str) -> dict | None:
     return None
 
 
-# bump-my-version's own defaults, used when [tool.bumpversion] leaves parse or serialize out.
-BUMPVERSION_DEFAULT_PARSE = r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-BUMPVERSION_DEFAULT_SERIALIZE = ["{major}.{minor}.{patch}"]
+# Where `uv sync` installs the calling repository's bump-my-version, as a command.
+DEFAULT_BUMP_MY_VERSION = ".venv/bin/bump-my-version"
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def _bumpversion_optional_value(part: dict) -> str:
-    """A part's optional value, which bump-my-version also uses for a part that parsed empty."""
-    # bump-my-version treats an empty values list like none: the part is numeric.
-    if part.get("values"):
-        return str(part.get("optional_value", part["values"][0]))
-    return str(part.get("optional_value") or part.get("first_value") or 0)
+def bump_my_version_error(stderr: str) -> str:
+    """The message in bump-my-version's error output, on one line.
 
-
-class _BumpversionComponent:
-    """A part's value as bump-my-version (1.x) puts it into a serialize format.
-
-    Its VersionComponent formats the value as an int when int() takes it, so {pre_n:02} works,
-    and otherwise as the raw value with the format spec ignored. It has no __str__, so the !s
-    and !r conversions write its repr.
+    bump-my-version writes a usage error in a box drawn with \u2502 at the line ends. Other
+    errors are in a box too in 1.8.8, but a traceback that ends with the message in 1.2.6.
+    In GitHub Actions it adds color codes.
     """
-
-    def __init__(self, part: dict, value: str) -> None:
-        self.value = value
-        self.function = "ValuesFunction" if part.get("values") else "NumericFunction"
-
-    def __format__(self, format_spec: str) -> str:
-        try:
-            number = int(self.value)
-        except ValueError:
-            return self.value
-        return format(number, format_spec)
-
-    def __repr__(self) -> str:
-        return f"<bumpversion.VersionPart:{self.function}:{self.value}>"
+    lines = [_ANSI_ESCAPE.sub("", line).strip() for line in stderr.splitlines()]
+    boxed = [line.strip("\u2502").strip() for line in lines if line.startswith("\u2502")]
+    if boxed:
+        return " ".join(boxed)
+    return next((line for line in reversed(lines) if line), "no error message")
 
 
-def bumpversion_serialize(config: dict, values: dict[str, str]) -> str:
-    """The version bump-my-version (1.x) writes for parsed part values, as its serialize() does.
+def bump_my_version(command: Sequence[str], *args: str) -> str:
+    """What bump-my-version prints for args, without the final newline.
 
-    Of the serialize formats that use only the version's parts, it prefers one that has every
-    part not at its optional value, then the one with the fewest parts, then the first. Formats
-    that use other context, such as {now} or SCM fields, are left out: these versions need none.
+    command runs bump-my-version, as a list of arguments. It runs in the working directory, so
+    it reads the calling repository's configuration.
     """
-    parts = config.get("parts", {})
-    rendered: dict[str, _BumpversionComponent] = {}
-    required = set()
-    for name, value in values.items():
-        part = parts.get(name, {})
-        optional = _bumpversion_optional_value(part)
-        value = value or optional
-        rendered[name] = _BumpversionComponent(part, value)
-        if value != optional:
-            required.add(name)
-    candidates = []
-    for order, form in enumerate(config.get("serialize") or BUMPVERSION_DEFAULT_SERIALIZE):
-        labels = {field for _, field, _, _ in string.Formatter().parse(form) if field}
-        if labels <= rendered.keys():
-            candidates.append((not required <= labels, len(labels), order, form))
-    if not candidates:
-        raise ReleaseError(
-            "No [tool.bumpversion] serialize format in pyproject.toml uses only the parse "
-            "pattern's parts. See the python-release README for the configuration these "
-            "actions need."
-        )
-    form = min(candidates)[3]
+    shown = shlex.join([*command, *args])
     try:
-        return form.format(**rendered)
-    except (IndexError, ValueError) as error:
+        result = subprocess.run([*command, *args], capture_output=True, text=True)
+    except OSError as error:
         raise ReleaseError(
-            "bump-my-version cannot write a version with the [tool.bumpversion] serialize "
-            f"format {form!r} in pyproject.toml: {error}"
+            f"Could not run {shown}: {error.strerror}. Install bump-my-version in the calling "
+            "repository (uv sync puts it in .venv/bin/), or set the bump-my-version input."
         ) from None
-
-
-def check_bumpversion_accepts(config: dict, version: Version) -> None:
-    """Refuses a version that bump-my-version would not write exactly as given.
-
-    `bump-my-version bump --new-version` parses the version with the project's `parse`
-    pattern and writes it back with one of its `serialize` formats, both defaulting to X.Y.Z.
-    It reports no error when the result differs: a project whose pattern or formats lack the
-    pre-release parts would bump to 1.2.0 and tag v1.2.0 when asked for 1.2.0a1.
-    """
-    configured = config.get("parse")
-    pattern = configured or BUMPVERSION_DEFAULT_PARSE
-    where = (
-        f"[tool.bumpversion] parse in pyproject.toml ({' '.join(configured.split())})"
-        if configured
-        else "bump-my-version's default parse pattern, as [tool.bumpversion] sets none"
-    )
-    # As bump-my-version parses (re.VERBOSE, then search), keeping only the matched text: a match
-    # that leaves out part of the version means bump-my-version would write a different one.
-    match = re.compile(pattern, re.VERBOSE).search(str(version))
-    if match is None or match.group(0) != str(version):
-        raise ReleaseError(
-            f"{version} does not match {where}. "
-            "See the python-release README for the configuration these actions need."
-        )
-    written = bumpversion_serialize(config, match.groupdict(default=""))
-    if written != str(version):
-        raise ReleaseError(
-            f"bump-my-version would write {written}, not {version}: check [tool.bumpversion] "
-            "serialize in pyproject.toml. "
-            "See the python-release README for the configuration these actions need."
-        )
+    if result.returncode != 0:
+        # The whole output goes to the log; the ::error:: line carries only the message.
+        print(result.stderr, end="", file=sys.stderr)
+        raise ReleaseError(f"{shown} failed: {bump_my_version_error(result.stderr)}")
+    return result.stdout.removesuffix("\n")
 
 
 def cmd_next_version(args: argparse.Namespace) -> None:
-    config = tomllib.loads(PYPROJECT.read_text())["tool"]["bumpversion"]
-    current = Version.parse(config["current_version"])
+    command = shlex.split(args.bump_my_version)
+    if not command:
+        raise ReleaseError(
+            "The bump-my-version input is empty: set it to a command, or leave it out."
+        )
+    show = functools.partial(bump_my_version, command, "show")
+    current = read_current_version(show)
     if args.version:
         print(f"::notice::Using version {args.version}; part '{args.part}' is ignored.")
-    new = choose_next_version(current, args.part, args.version, git_tags())
-    check_bumpversion_accepts(config, new)
+    new = choose_next_version(current, args.part, args.version, git_tags(), show)
     if current.is_prerelease and new.final != current.final:
         # Allowed, because abandoning a pre-release line can be deliberate, but easy to do by
         # mistake (1.2.0a1 -> version 1.2.1 when patch was refused).
@@ -608,6 +564,11 @@ def build_parser() -> argparse.ArgumentParser:
     command = commands.add_parser("next-version", help="Bump Version: the version to bump to")
     command.add_argument("--part", required=True, choices=PARTS)
     command.add_argument("--version", default="", help="exact new version; overrides --part")
+    command.add_argument(
+        "--bump-my-version",
+        default=DEFAULT_BUMP_MY_VERSION,
+        help="command that runs bump-my-version, split as a shell splits words",
+    )
     command.set_defaults(func=cmd_next_version)
 
     command = commands.add_parser("bump-summary", help="Bump Version: the run's summary")

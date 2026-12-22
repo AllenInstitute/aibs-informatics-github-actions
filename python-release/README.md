@@ -8,7 +8,7 @@ Each action runs one subcommand of [`release_tools.py`](release_tools.py), which
 
 | Action | Used by | What it does | Needs a checkout |
 | --- | --- | --- | --- |
-| [`next-version`](next-version/action.yml) | Bump Version | Works out the new version from `part` or `version`, and refuses one that is malformed, not newer, already tagged, or that bump-my-version would write differently; refuses a final-release `part` on a pre-release, which would skip the pre-release's final version, and warns when an explicit `version` skips it | Yes, with tags |
+| [`next-version`](next-version/action.yml) | Bump Version | Asks the calling repository's bump-my-version for the new version from `part`, or takes `version`, and refuses one that is malformed, not newer or already tagged; refuses a final-release `part` on a pre-release, which would skip the pre-release's final version, and warns when an explicit `version` skips it | Yes, with tags and bump-my-version |
 | [`bump-summary`](bump-summary/action.yml) | Bump Version | Writes what the run pushed, or would push, to the run's summary | No |
 | [`describe-tag`](describe-tag/action.yml) | Release | Fails unless the run is on a release tag, and returns `version`, `version-tag`, `short-version` and `is-prerelease` | No |
 | [`rank-release`](rank-release/action.yml) | Release | Whether a tag is the highest final release, and the highest of its `X.Y` line, from the repository's tags through the API | No |
@@ -23,11 +23,13 @@ Each `action.yml` documents its inputs and outputs.
 - Versions are canonical [PEP 440](https://peps.python.org/pep-0440/): `X.Y.Z` for a final release and `X.Y.Z{a|b|rc}N`, with N from 1, for a pre-release.
   Release tags are `v<version>`.
 - `pyproject.toml` has `[project] name`, which `check-distribution` and `check-release` use for the file names.
-- `next-version` reads `current_version` from `[tool.bumpversion]`.
-  It also checks that bump-my-version, with that section's `parse`, `serialize` and `parts` settings, would write the new version exactly.
-  bump-my-version does not report an error when it writes a different version: without the pre-release parts, it bumps to `1.2.0` and tags `v1.2.0` when asked for `1.2.0a1`.
-  Its defaults (an `X.Y.Z` pattern and format) only work for final releases.
-  This configuration writes every version these actions pick:
+- `next-version` runs the repository's own bump-my-version, at `.venv/bin/bump-my-version` unless its `bump-my-version` input names another command (for example `uv run bump-my-version`).
+  `uv sync` installs it there when bump-my-version is in the project's dependencies.
+  bump-my-version reads the current version and works out `major`, `minor`, `patch`, `pre_n` and `pre_l` with the repository's configuration.
+  `premajor`, `preminor` and `prepatch` give the first alpha of what `major`, `minor` or `patch` gives (`1.1.0` to `1.2.0a1`), and `release` drops the pre-release (`1.2.0rc2` to `1.2.0`).
+  `next-version` then refuses a version that is not canonical PEP 440 as above, so it refuses `1.1.0final2`, which bump-my-version gives for `pre_n` on `1.1.0`.
+- bump-my-version's defaults (an `X.Y.Z` pattern and format) only work for final releases.
+  This configuration gives and writes every version these actions accept:
 
   ```toml
   [tool.bumpversion]
@@ -43,8 +45,18 @@ Each `action.yml` documents its inputs and outputs.
   first_value = "1"
   ```
 
+- After `bump-my-version bump --new-version "$NEW_VERSION"`, the workflow must check that the tag bump-my-version created is exactly `v$NEW_VERSION`.
+  `next-version` does not check that bump-my-version can write the version, and bump-my-version reports no error when it writes a different one.
+  For example, a `parse` pattern without the pre-release parts makes it write and tag `1.2.0` when asked for `1.2.0a1`.
+  These two lines check the tag on the bump commit:
+
+  ```bash
+  tags=$(git tag --points-at HEAD --list 'v*')
+  [ "$tags" = "v$NEW_VERSION" ] || { echo "::error::bump-my-version tagged '$tags', not v$NEW_VERSION."; exit 1; }
+  ```
+
 - The runner has `python3` 3.11 or newer, as `ubuntu-latest` does.
-  The script uses only the standard library, so no install step is needed.
+  The script uses only the standard library, so the actions need no install step of their own.
 - `check-release` deletes release assets, so its job needs `contents: write`.
 
 ## Example

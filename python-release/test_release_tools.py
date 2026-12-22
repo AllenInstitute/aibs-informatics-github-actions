@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import release_tools
-from release_tools import ReleaseError, Version
+from release_tools import (
+    FINAL_PARTS,
+    PRE_PARTS,
+    START_PRE_PARTS,
+    ReleaseError,
+    Version,
+)
 
 ORDERED = [
     "0.9.9",
@@ -75,15 +84,6 @@ def test_ordering_matches_packaging():
 # The [tool.bumpversion] configuration the python-release README asks for.
 PARSE = r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:(?P<pre_l>a|b|rc)(?P<pre_n>\d+))?$"
 SERIALIZE = ["{major}.{minor}.{patch}{pre_l}{pre_n}", "{major}.{minor}.{patch}"]
-PARTS = {
-    "pre_l": {
-        "values": ["a", "b", "rc", "final"],
-        "optional_value": "final",
-        "first_value": "final",
-    },
-    "pre_n": {"first_value": "1"},
-}
-README_CONFIG = {"parse": PARSE, "serialize": SERIALIZE, "parts": PARTS}
 README_TOML = f"""[tool.bumpversion]
 current_version = "1.1.0"
 parse = '{PARSE}'
@@ -98,184 +98,229 @@ first_value = "final"
 first_value = "1"
 """
 
-
-@pytest.mark.parametrize("text", ORDERED)
-def test_check_bumpversion_accepts(text):
-    release_tools.check_bumpversion_accepts(README_CONFIG, Version.parse(text))
-
-
-@pytest.mark.parametrize("text", [v for v in ORDERED if not Version.parse(v).is_prerelease])
-def test_check_bumpversion_accepts_a_final_release_with_the_defaults(text):
-    release_tools.check_bumpversion_accepts({}, Version.parse(text))
-
-
-@pytest.mark.parametrize("text", [v for v in ORDERED if Version.parse(v).is_prerelease])
-def test_check_bumpversion_accepts_refuses_a_pre_release_with_the_default_parse(text):
-    # With no parse, bump-my-version's X.Y.Z pattern takes 1.2.0 out of 1.2.0a1 and writes that.
-    with pytest.raises(ReleaseError, match="does not match bump-my-version's default parse"):
-        release_tools.check_bumpversion_accepts({}, Version.parse(text))
-
-
-@pytest.mark.parametrize("config", [{"parse": PARSE}, {"parse": PARSE, "parts": PARTS}])
-def test_check_bumpversion_accepts_refuses_a_pre_release_with_the_default_serialize(config):
-    # The parse pattern has the pre-release parts, but bump-my-version writes the only format
-    # it has, {major}.{minor}.{patch}, without an error.
-    release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
-    with pytest.raises(ReleaseError, match="would write 1.2.0, not 1.2.0a1: check .* serialize"):
-        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0a1"))
+# What `bump-my-version show --increment <part> new_version` prints with README_TOML, by
+# current_version and part. FakeBumpMyVersion answers from it, and
+# test_bump_my_version_answers checks it against the real bump-my-version.
+ANSWERS = {
+    "1.1.0": {"major": "2.0.0", "minor": "1.2.0", "patch": "1.1.1", "pre_n": "1.1.0final2"},
+    "1.2.0a1": {
+        "major": "2.0.0",
+        "minor": "1.3.0",
+        "patch": "1.2.1",
+        "pre_l": "1.2.0b1",
+        "pre_n": "1.2.0a2",
+    },
+    "1.2.0a2": {"pre_l": "1.2.0b1", "pre_n": "1.2.0a3"},
+    "1.2.0b3": {"pre_l": "1.2.0rc1", "pre_n": "1.2.0b4"},
+    "1.2.0rc2": {"major": "2.0.0", "patch": "1.2.1", "pre_l": "1.2.0", "pre_n": "1.2.0rc3"},
+}
 
 
-@pytest.mark.parametrize(
-    "serialize, text",
-    [
-        # bump-my-version prefers a format with every part not at its optional value, then the
-        # fewest parts, then the first, so the order of these formats does not matter.
-        (list(reversed(SERIALIZE)), "1.2.0a1"),
-        (list(reversed(SERIALIZE)), "1.2.0"),
-        (["{major}.{minor}.{patch}{pre_l}{pre_n}"], "1.2.0a1"),
-    ],
-)
-def test_check_bumpversion_accepts_other_serialize_formats(serialize, text):
-    config = {**README_CONFIG, "serialize": serialize}
-    release_tools.check_bumpversion_accepts(config, Version.parse(text))
+class FakeBumpMyVersion:
+    """Stands in for `bump-my-version show`: answers from ANSWERS, or from answers if given."""
+
+    def __init__(self, current: str, answers: dict[str, str] | None = None) -> None:
+        self.current = current
+        self.answers = ANSWERS.get(current, {}) if answers is None else answers
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, *args: str) -> str:
+        self.calls.append(args)
+        if args == ("current_version",):
+            return self.current
+        assert args[0] == "--increment" and args[2:] == ("new_version",), args
+        return self.answers[args[1]]
 
 
-@pytest.mark.parametrize(
-    "serialize, text, written",
-    [
-        # Only format, so a final release gets the optional values written out.
-        (["{major}.{minor}.{patch}{pre_l}{pre_n}"], "1.2.0", "1.2.0final1"),
-        # Fewer parts, and patch 0 is at its optional value, so 1.2.0 is written as 1.2.
-        (["{major}.{minor}", *SERIALIZE], "1.2.0", "1.2"),
-        # A format spec applies to a part whose value int() takes.
-        (
-            ["{major}.{minor}.{patch}{pre_l}{pre_n:02}", "{major}.{minor}.{patch}"],
-            "1.2.0a1",
-            "1.2.0a01",
-        ),
-        # !s and !r write the repr of bump-my-version's VersionComponent, not the value.
-        (
-            ["{major!s}.{minor}.{patch}"],
-            "1.2.0",
-            "<bumpversion.VersionPart:NumericFunction:1>.2.0",
-        ),
-        (
-            ["{major}.{minor}.{patch}{pre_l!r}{pre_n}", "{major}.{minor}.{patch}"],
-            "1.2.0a1",
-            "1.2.0<bumpversion.VersionPart:ValuesFunction:a>1",
-        ),
-    ],
-)
-def test_check_bumpversion_accepts_refuses_what_bump_my_version_rewrites(serialize, text, written):
-    config = {**README_CONFIG, "serialize": serialize}
-    with pytest.raises(ReleaseError, match=f"would write {re.escape(written)}, not {text}"):
-        release_tools.check_bumpversion_accepts(config, Version.parse(text))
-
-
-@pytest.mark.parametrize("text", ["1.2.0a1", "2.0.0b10"])
-def test_check_bumpversion_accepts_ignores_a_format_spec_on_a_non_numeric_part(text):
-    # bump-my-version writes a value that int() refuses as it is, without the format spec.
-    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{patch}{pre_l:>2}{pre_n}"]}
-    release_tools.check_bumpversion_accepts(config, Version.parse(text))
-
-
-@pytest.mark.parametrize("text", ["1.2.0", "1.2.3", "1.2.0a1"])
-def test_check_bumpversion_accepts_an_empty_values_list_as_a_numeric_part(text):
-    # bump-my-version treats values = [] like no values: the part counts up from 0.
-    parts = {**PARTS, "major": {"values": []}, "patch": {"values": []}}
-    release_tools.check_bumpversion_accepts({**README_CONFIG, "parts": parts}, Version.parse(text))
-    if not Version.parse(text).is_prerelease:
-        release_tools.check_bumpversion_accepts(
-            {"parts": {"patch": {"values": []}}}, Version.parse(text)
-        )
-
-
-def test_check_bumpversion_accepts_refuses_a_format_bump_my_version_cannot_write():
-    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{patch:s}"]}
-    with pytest.raises(ReleaseError, match="bump-my-version cannot write .* Unknown format code"):
-        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
-
-
-def test_check_bumpversion_accepts_refuses_formats_with_unknown_parts():
-    config = {**README_CONFIG, "serialize": ["{major}.{minor}.{build}"]}
-    with pytest.raises(ReleaseError, match="No \\[tool.bumpversion\\] serialize format"):
-        release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0"))
-
-
-def test_check_bumpversion_accepts_refuses_a_pattern_without_pre_releases():
-    final_only = r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$"
-    release_tools.check_bumpversion_accepts({"parse": final_only}, Version.parse("1.2.0"))
-    with pytest.raises(ReleaseError, match="does not match \\[tool.bumpversion\\] parse"):
-        release_tools.check_bumpversion_accepts({"parse": final_only}, Version.parse("1.2.0a1"))
+def choose(current, part, requested="", tags=(), answers=None):
+    show = FakeBumpMyVersion(current, answers)
+    new = release_tools.choose_next_version(Version.parse(current), part, requested, tags, show)
+    return str(new), show.calls
 
 
 # --- Bump Version -------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "current, part, requested, expected",
+    "current, part, expected, asked",
     [
-        ("1.1.0", "patch", "", "1.1.1"),
-        ("1.1.0", "minor", "", "1.2.0"),
-        ("1.1.0", "major", "", "2.0.0"),
-        ("1.1.0", "premajor", "", "2.0.0a1"),
-        ("1.1.0", "preminor", "", "1.2.0a1"),
-        ("1.1.0", "prepatch", "", "1.1.1a1"),
-        ("1.1.0", "patch", "1.2.0a1", "1.2.0a1"),
-        ("1.2.0a1", "pre_n", "", "1.2.0a2"),
-        ("1.2.0a2", "pre_l", "", "1.2.0b1"),
-        ("1.2.0b3", "pre_l", "", "1.2.0rc1"),
-        ("1.2.0rc2", "pre_l", "", "1.2.0"),
-        ("1.2.0a2", "patch", "1.2.0rc1", "1.2.0rc1"),
-        ("1.2.0rc1", "pre_n", "", "1.2.0rc2"),
-        ("1.2.0rc1", "release", "", "1.2.0"),
-        ("1.2.0a2", "release", "", "1.2.0"),
+        ("1.1.0", "major", "2.0.0", "major"),
+        ("1.1.0", "minor", "1.2.0", "minor"),
+        ("1.1.0", "patch", "1.1.1", "patch"),
+        # A pre-release of the version major, minor or patch bumps to.
+        ("1.1.0", "premajor", "2.0.0a1", "major"),
+        ("1.1.0", "preminor", "1.2.0a1", "minor"),
+        ("1.1.0", "prepatch", "1.1.1a1", "patch"),
+        ("1.2.0a1", "pre_n", "1.2.0a2", "pre_n"),
+        ("1.2.0a2", "pre_l", "1.2.0b1", "pre_l"),
+        ("1.2.0b3", "pre_l", "1.2.0rc1", "pre_l"),
+        ("1.2.0rc2", "pre_l", "1.2.0", "pre_l"),
+        ("1.2.0rc2", "pre_n", "1.2.0rc3", "pre_n"),
+        # release needs no bump-my-version: it drops the pre-release.
+        ("1.2.0rc2", "release", "1.2.0", None),
+        ("1.2.0a2", "release", "1.2.0", None),
     ],
 )
-def test_choose_next_version(current, part, requested, expected):
-    assert (
-        str(release_tools.choose_next_version(Version.parse(current), part, requested, []))
-        == expected
-    )
+def test_choose_next_version(current, part, expected, asked):
+    new, calls = choose(current, part)
+    assert new == expected
+    assert calls == ([("--increment", asked, "new_version")] if asked else [])
 
 
 @pytest.mark.parametrize(
-    "current, part, requested, error",
+    "current, requested",
+    [("1.1.0", "1.2.0a1"), ("1.2.0a2", "1.2.0rc1"), ("1.2.0a2", "1.2.0"), ("1.2.0a1", "1.2.1")],
+)
+def test_choose_next_version_uses_a_requested_version_as_given(current, requested):
+    # part is ignored, even one that current refuses.
+    for part in ["patch", "pre_n"]:
+        assert choose(current, part, requested) == (requested, [])
+
+
+@pytest.mark.parametrize(
+    "current, part, error",
     [
-        # Leaving a pre-release line unreleased.
-        ("1.2.0a1", "patch", "", "is a pre-release"),
-        ("1.2.0a1", "minor", "", "is a pre-release"),
-        ("1.2.0a1", "major", "", "is a pre-release"),
-        ("1.2.0a1", "preminor", "", "is a pre-release"),
-        # Pre-release parts from a final release (pre_n would give X.Y.Zfinal2).
-        ("1.1.0", "pre_n", "", "is not a pre-release"),
-        ("1.1.0", "pre_l", "", "is not a pre-release"),
-        ("1.1.0", "release", "", "is not a pre-release"),
-        ("1.1.0", "micro", "", "Unknown part"),
-        # Malformed or non-canonical requested versions.
-        ("1.1.0", "patch", "1.2.0-alpha.1", "not X.Y.Z"),
-        ("1.1.0", "patch", "1.2.0.a1", "not X.Y.Z"),
-        ("1.1.0", "patch", "1.2.0a", "not X.Y.Z"),
-        ("1.1.0", "patch", "1.2.0a0", "not X.Y.Z"),
-        ("1.1.0", "patch", "1.012.0a1", "not X.Y.Z"),
-        # Not newer under PEP 440 ordering.
-        ("1.1.0", "patch", "1.1.0rc1", "not newer"),
-        ("1.1.0", "patch", "1.1.0", "not newer"),
-        ("1.1.0", "patch", "1.0.0", "not newer"),
-        ("1.1.0", "patch", "1.1.0a1", "not newer"),
-        ("1.2.0a2", "patch", "1.2.0a1", "not newer"),
+        # A final-release part on a pre-release would skip its final version (1.2.0a1 -> 1.2.1).
+        *[("1.2.0a1", part, "1.2.0a1 is a pre-release: use pre_n") for part in FINAL_PARTS],
+        *[("1.2.0rc2", part, "is a pre-release") for part in FINAL_PARTS],
+        *[("1.2.0a1", part, "is a pre-release") for part in START_PRE_PARTS],
+        # A pre-release part on a final release: bump-my-version gives 1.1.0final2 for pre_n
+        # and fails for pre_l.
+        *[("1.1.0", part, "1.1.0 is not a pre-release: start one") for part in PRE_PARTS],
+        ("1.1.0", "micro", "Unknown part"),
     ],
 )
-def test_choose_next_version_refuses(current, part, requested, error):
+def test_choose_next_version_refuses_a_part_without_asking(current, part, error):
+    show = FakeBumpMyVersion(current)
     with pytest.raises(ReleaseError, match=error):
-        release_tools.choose_next_version(Version.parse(current), part, requested, [])
+        release_tools.choose_next_version(Version.parse(current), part, "", [], show)
+    assert show.calls == []
 
 
-def test_choose_next_version_refuses_an_existing_tag():
-    with pytest.raises(ReleaseError, match="Tag v1.1.0 already exists"):
-        release_tools.choose_next_version(
-            Version.parse("1.0.0"), "patch", "1.1.0", ["v1.0.0", "v1.1.0"]
-        )
+@pytest.mark.parametrize(
+    "current, requested, error",
+    [
+        # Malformed or non-canonical.
+        ("1.1.0", "1.2.0-alpha.1", "not X.Y.Z"),
+        ("1.1.0", "1.2.0.a1", "not X.Y.Z"),
+        ("1.1.0", "1.2.0a", "not X.Y.Z"),
+        ("1.1.0", "1.2.0a0", "not X.Y.Z"),
+        ("1.1.0", "1.012.0a1", "not X.Y.Z"),
+        ("1.1.0", "1.1.0final2", "not X.Y.Z"),
+        # Not newer under PEP 440 ordering.
+        ("1.1.0", "1.1.0rc1", "not newer"),
+        ("1.1.0", "1.1.0", "not newer"),
+        ("1.1.0", "1.0.0", "not newer"),
+        ("1.1.0", "1.1.0a1", "not newer"),
+        ("1.2.0a2", "1.2.0a1", "not newer"),
+        ("1.2.0a2", "1.2.0a2", "not newer"),
+    ],
+)
+def test_choose_next_version_refuses_a_requested_version(current, requested, error):
+    with pytest.raises(ReleaseError, match=error):
+        choose(current, "patch", requested)
+
+
+@pytest.mark.parametrize(
+    "part, answer, error",
+    [
+        # Not canonical, as with a serialize format that writes fewer parts.
+        ("minor", "1.2", "bump-my-version bumps 1.1.0 by minor: '1.2' is not X.Y.Z"),
+        ("prepatch", "1.1.1final1", "bump-my-version bumps 1.1.0 by patch: '1.1.1final1' is"),
+        ("patch", "1.1.1 ", "bump-my-version bumps 1.1.0 by patch: '1.1.1 ' is not X.Y.Z"),
+        # Not newer.
+        ("patch", "1.1.0", "1.1.0 is not newer than the current version 1.1.0"),
+        ("major", "1.0.0", "1.0.0 is not newer"),
+    ],
+)
+def test_choose_next_version_refuses_what_bump_my_version_answers(part, answer, error):
+    with pytest.raises(ReleaseError, match=error):
+        choose("1.1.0", part, answers={part.removeprefix("pre"): answer})
+
+
+@pytest.mark.parametrize("part, requested", [("minor", ""), ("preminor", ""), ("x", "1.2.0a1")])
+def test_choose_next_version_refuses_an_existing_tag(part, requested):
+    tags = ["v1.1.0", " v1.2.0a1", "v1.2.0\n", "latest"]
+    with pytest.raises(ReleaseError, match="Tag v1.2.0(a1)? already exists"):
+        choose("1.1.0", part, requested, tags)
+
+
+def test_read_current_version():
+    assert release_tools.read_current_version(FakeBumpMyVersion("1.2.0rc2")) == Version(
+        1, 2, 0, "rc", 2
+    )
+    with pytest.raises(ReleaseError, match="bump-my-version's current_version: '1.2.0-rc.2'"):
+        release_tools.read_current_version(FakeBumpMyVersion("1.2.0-rc.2"))
+
+
+MAXIMUM = (
+    "The part has already the maximum value among ['a', 'b', 'rc', 'final'] and cannot be bumped."
+)
+
+# Error output as bump-my-version writes it: 1.2.6 for an error while bumping, 1.8.8 for the
+# same error, and both for a usage error, with GitHub Actions' color codes.
+TRACEBACK = f"""Traceback (most recent call last):
+  File "functions.py", line 147, in bump
+    return self._values[self._values.index(value) + 1]
+IndexError: list index out of range
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "functions.py", line 149, in bump
+    raise ValueError(
+ValueError: {MAXIMUM}
+"""
+BOX = """ Usage: bump-my-version show [OPTIONS] [ARGS]...
+
+ Try 'bump-my-version show -h' for help
+\u256d\u2500 Error \u2500\u2500\u2500\u2500\u256e
+\u2502 The part has already the maximum value among ['a', 'b', 'rc', 'final'] and   \u2502
+\u2502 cannot be bumped.                                                            \u2502
+\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f
+
+"""
+COLOR_BOX = (
+    "\x1b[33mUsage:\x1b[0m \x1b[1mbump-my-version show\x1b[0m\n"
+    "\x1b[31m\u256d\u2500\x1b[0m\x1b[31m Error \x1b[0m\x1b[31m\u2500\u256e\x1b[0m\n"
+    "\x1b[31m\u2502\x1b[0m Unable to determine the current version.     \x1b[31m\u2502\x1b[0m\n"
+    "\x1b[31m\u2570\u2500\u2500\u256f\x1b[0m\n"
+)
+
+
+@pytest.mark.parametrize(
+    "stderr, message",
+    [
+        (TRACEBACK, f"ValueError: {MAXIMUM}"),
+        (BOX, MAXIMUM),
+        (COLOR_BOX, "Unable to determine the current version."),
+        ("", "no error message"),
+    ],
+)
+def test_bump_my_version_error(stderr, message):
+    assert release_tools.bump_my_version_error(stderr) == message
+
+
+def test_bump_my_version_reports_a_failure_in_one_line(capsys):
+    script = f"import sys; sys.stderr.write({BOX!r}); sys.exit(2)"
+    with pytest.raises(ReleaseError) as error:
+        release_tools.bump_my_version([sys.executable, "-c", script], "show", "current_version")
+    assert str(error.value).endswith(f"show current_version failed: {MAXIMUM}")
+    assert "\n" not in str(error.value)
+    assert "Usage: bump-my-version show" in capsys.readouterr().err
+
+
+def test_bump_my_version_returns_the_output_without_the_final_newline():
+    script = "import sys; print(' '.join(sys.argv[1:]))"
+    command = [sys.executable, "-c", script]
+    assert release_tools.bump_my_version(command, "show", "current_version") == (
+        "show current_version"
+    )
+
+
+def test_bump_my_version_reports_a_missing_command(tmp_path):
+    with pytest.raises(ReleaseError, match="Could not run .*: No such file or directory"):
+        release_tools.bump_my_version([str(tmp_path / "missing")], "show", "current_version")
 
 
 def test_bump_summary():
@@ -499,29 +544,97 @@ def outputs(repo: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines)
 
 
-def test_cli_next_version(repo, capsys):
-    assert release_tools.main(["next-version", "--part", "minor"]) == 0
-    assert outputs(repo) == {"new-version": "1.2.0"}
-    assert "1.1.0 -> 1.2.0" in capsys.readouterr().out
+def real_bump_my_version() -> list[str]:
+    """The installed bump-my-version (the dev dependency group has it), as a command."""
+    pytest.importorskip("bumpversion", reason="bump-my-version is not installed")
+    return [sys.executable, "-m", "bumpversion"]
 
 
-def test_cli_next_version_pre_release(repo):
-    assert release_tools.main(["next-version", "--part", "prepatch"]) == 0
-    assert outputs(repo) == {"new-version": "1.1.1a1"}
+def next_version(*args: str) -> int:
+    """Runs next-version with the real bump-my-version."""
+    command = shlex.join(real_bump_my_version())
+    return release_tools.main(["next-version", *args, "--bump-my-version", command])
 
 
-def test_cli_next_version_refuses_a_pre_release_bump_my_version_would_not_write(repo, capsys):
+def set_current_version(repo: Path, version: str) -> None:
     pyproject = repo / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text().replace("serialize = ", "# serialize = "))
-    assert release_tools.main(["next-version", "--part", "prepatch"]) == 1
-    assert "::error::bump-my-version would write 1.1.1, not 1.1.1a1" in capsys.readouterr().out
+    pyproject.write_text(pyproject.read_text().replace('"1.1.0"', f'"{version}"'))
+
+
+@pytest.mark.parametrize(
+    "current, part", [(current, part) for current in ANSWERS for part in ANSWERS[current]]
+)
+def test_bump_my_version_answers(repo, current, part):
+    # The answers FakeBumpMyVersion gives are the real bump-my-version's.
+    set_current_version(repo, current)
+    show = functools.partial(release_tools.bump_my_version, real_bump_my_version(), "show")
+    assert show("current_version") == current
+    assert show("--increment", part, "new_version") == ANSWERS[current][part]
+
+
+def test_bump_my_version_fails_to_bump_pre_l_from_a_final_release(repo):
+    with pytest.raises(ReleaseError, match=f"failed: .*{re.escape(MAXIMUM)}"):
+        release_tools.bump_my_version(
+            real_bump_my_version(), "show", "--increment", "pre_l", "new_version"
+        )
+
+
+@pytest.mark.parametrize(
+    "current, part, expected",
+    [
+        ("1.1.0", "minor", "1.2.0"),
+        ("1.1.0", "prepatch", "1.1.1a1"),
+        ("1.1.0", "premajor", "2.0.0a1"),
+        ("1.2.0a1", "pre_l", "1.2.0b1"),
+        ("1.2.0rc2", "pre_l", "1.2.0"),
+        ("1.2.0rc2", "release", "1.2.0"),
+    ],
+)
+def test_cli_next_version(repo, capsys, current, part, expected):
+    set_current_version(repo, current)
+    assert next_version("--part", part) == 0
+    assert outputs(repo) == {"new-version": expected}
+    assert f"{current} -> {expected}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args, error",
+    [
+        (["--part", "patch", "--version", "1.2.0a1"], "::error::Tag v1.2.0a1 already exists."),
+        (["--part", "pre_n"], "::error::1.1.0 is not a pre-release: start one"),
+        (["--part", "patch", "--version", "1.0.0"], "::error::1.0.0 is not newer"),
+    ],
+)
+def test_cli_next_version_refuses(repo, capsys, args, error):
+    assert next_version(*args) == 1
+    assert error in capsys.readouterr().out
     assert outputs(repo) == {}
 
 
-def test_cli_next_version_refuses_an_existing_tag(repo, capsys):
-    assert release_tools.main(["next-version", "--part", "patch", "--version", "1.2.0a1"]) == 1
-    assert "::error::Tag v1.2.0a1 already exists." in capsys.readouterr().out
+def test_cli_next_version_reports_a_bump_my_version_error(repo, capsys):
+    # Without a configured current_version, bump-my-version reads one from the git tags.
+    (repo / "pyproject.toml").write_text('[project]\nname = "my-pkg"\n')
+    git(repo, "tag", "-d", "v1.0.0", "v1.1.0", "v1.2.0a1")
+    assert next_version("--part", "minor") == 1
+    out = capsys.readouterr().out
+    assert "::error::" in out and out.rstrip().endswith(
+        "show current_version failed: Unable to determine the current version."
+    )
     assert outputs(repo) == {}
+
+
+def test_cli_next_version_runs_the_repositorys_bump_my_version_by_default(repo, capsys):
+    # The fixture has no .venv, so the default command is missing.
+    assert release_tools.main(["next-version", "--part", "minor"]) == 1
+    assert (
+        "::error::Could not run .venv/bin/bump-my-version show current_version: "
+        "No such file or directory." in capsys.readouterr().out
+    )
+
+
+def test_cli_next_version_refuses_an_empty_command(repo, capsys):
+    assert release_tools.main(["next-version", "--part", "minor", "--bump-my-version", " "]) == 1
+    assert "::error::The bump-my-version input is empty" in capsys.readouterr().out
 
 
 def test_cli_bump_summary(repo):
@@ -649,27 +762,6 @@ def test_describe_tag_refuses_non_ascii_digits():
         release_tools.describe_tag("tag", "v1.2.3\u0660")
 
 
-@pytest.mark.parametrize(
-    "pattern",
-    [
-        r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)",
-        r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)|(?P<x>\d+)\.(?P<y>\d+)\.(?P<z>\d+)a(?P<n>\d+)",
-    ],
-)
-def test_check_bumpversion_accepts_refuses_a_partial_match(pattern):
-    with pytest.raises(ReleaseError, match="does not match"):
-        release_tools.check_bumpversion_accepts({"parse": pattern}, Version.parse("1.2.0a1"))
-
-
-def test_check_bumpversion_accepts_a_verbose_pattern():
-    verbose = """
-      (?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)   # X.Y.Z
-      (?:(?P<pre_l>a|b|rc)(?P<pre_n>\\d+))?               # pre-release
-    """
-    config = {**README_CONFIG, "parse": verbose}
-    release_tools.check_bumpversion_accepts(config, Version.parse("1.2.0a1"))
-
-
 def test_cli_rank_a_pre_release_without_the_api(repo, monkeypatch):
     def failing_gh_api(*args):
         raise AssertionError(f"gh api called: {args}")
@@ -677,15 +769,6 @@ def test_cli_rank_a_pre_release_without_the_api(repo, monkeypatch):
     monkeypatch.setattr(release_tools, "gh_api", failing_gh_api)
     assert release_tools.main(["rank", "v1.2.0a1"]) == 0
     assert outputs(repo) == {"is-highest": "false", "is-line-highest": "false"}
-
-
-def test_parse_error_from_a_verbose_pattern_is_one_line():
-    verbose = """
-      (?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)   # X.Y.Z only
-    """
-    with pytest.raises(ReleaseError) as error:
-        release_tools.check_bumpversion_accepts({"parse": verbose}, Version.parse("1.2.0a1"))
-    assert "\n" not in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -701,8 +784,7 @@ def test_parse_error_from_a_verbose_pattern_is_one_line():
 def test_cli_next_version_warns_when_a_pre_release_line_is_left_unreleased(
     repo, capsys, current, version, warns
 ):
-    pyproject = repo / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text().replace('"1.1.0"', f'"{current}"'))
-    assert release_tools.main(["next-version", "--part", "patch", "--version", version]) == 0
+    set_current_version(repo, current)
+    assert next_version("--part", "patch", "--version", version) == 0
     assert outputs(repo) == {"new-version": version}
     assert ("::warning::" in capsys.readouterr().out) == warns

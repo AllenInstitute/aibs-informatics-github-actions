@@ -6,7 +6,8 @@ version = "0"
 requires-python = ">=3.11"
 
 [dependency-groups]
-dev = ["mypy", "packaging", "pytest", "ruff"]
+# bump-my-version: for the tests that run next-version with the real bump-my-version.
+dev = ["bump-my-version", "mypy", "packaging", "pytest", "ruff"]
 
 [tool.uv]
 package = false

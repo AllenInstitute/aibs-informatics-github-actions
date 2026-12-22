@@ -59,6 +59,8 @@ jobs:
         with:
           path: actions
           persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build a project to release
         run: |
           set -euo pipefail
@@ -84,6 +86,11 @@ jobs:
             git -c user.name=smoke -c user.email=smoke@example.com commit -q --allow-empty -m "$tag"
             git tag "$tag"
           done
+          # next-version runs .venv/bin/bump-my-version by default, where `uv sync` puts it in
+          # the calling repositories. 1.2.6 is the version their uv.lock files pin; the python
+          # job tests the one in this repository's uv.lock.
+          uv venv -q .venv
+          uv pip install -q --python .venv/bin/python bump-my-version==1.2.6
           mkdir dist
           touch dist/smoke_pkg-1.1.0-py3-none-any.whl dist/smoke_pkg-1.1.0.tar.gz
           # As `uv build --out-dir dist` leaves it.
@@ -106,6 +113,12 @@ jobs:
         with:
           part: patch
           version: 1.2.0a1
+      - name: next-version (pre_n on a final release, must fail)
+        id: pre-n
+        continue-on-error: true
+        uses: ./actions/python-release/next-version
+        with:
+          part: pre_n
       - name: bump-summary
         uses: ./actions/python-release/bump-summary
         with:
@@ -150,6 +163,7 @@ jobs:
           MINOR: ${{ steps.minor.outputs.new-version }}
           PREPATCH: ${{ steps.prepatch.outputs.new-version }}
           EXISTING: ${{ steps.existing.outcome }}
+          PRE_N: ${{ steps.pre-n.outcome }}
           VERSION: ${{ steps.describe.outputs.version }}
           VERSION_TAG: ${{ steps.describe.outputs.version-tag }}
           SHORT_VERSION: ${{ steps.describe.outputs.short-version }}
@@ -165,6 +179,7 @@ jobs:
           check "next-version (minor)" "$MINOR" 1.2.0
           check "next-version (prepatch)" "$PREPATCH" 1.1.1a1
           check "next-version (existing tag)" "$EXISTING" failure
+          check "next-version (pre_n on a final release)" "$PRE_N" failure
           check "describe-tag version" "$VERSION" 1.2.0rc1
           check "describe-tag version-tag" "$VERSION_TAG" v1.2.0rc1
           check "describe-tag short-version" "$SHORT_VERSION" 1.2
