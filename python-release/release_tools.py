@@ -47,7 +47,9 @@ PHASES = ("a", "b", "rc")
 _NUMBER = "(0|[1-9][0-9]*)"
 VERSION_RE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:(a|b|rc)([1-9][0-9]*))?")
 
-# A maintenance branch for the X.Y line, e.g. refs/heads/release/1.1.x.
+# A maintenance branch for the X.Y line, e.g. refs/heads/release/1.1.x. Every other
+# refs/heads/release/* branch is refused, not treated as the default branch.
+RELEASE_BRANCH_PREFIX = "refs/heads/release/"
 RELEASE_BRANCH_RE = re.compile(rf"refs/heads/release/{_NUMBER}\.{_NUMBER}\.x")
 
 # Bump Version parts. From a final release: major, minor and patch give the next final
@@ -208,11 +210,18 @@ def choose_next_version(
     Refuses a version that is not newer than current under PEP 440 ordering, so a bump never
     goes backwards; one outside X.Y when ref is a release/X.Y.x branch, so a maintenance
     branch never releases the next minor or major version; and one whose tag already exists.
+    Refuses any other release/* branch, such as release/v1.1.x or release/1.1, so a
+    misnamed maintenance branch cannot skip that check.
     """
+    branch = RELEASE_BRANCH_RE.fullmatch(ref)
+    if ref.startswith(RELEASE_BRANCH_PREFIX) and not branch:
+        raise ReleaseError(
+            f"{ref.removeprefix('refs/heads/')} is not a release/X.Y.x branch, such as "
+            "release/1.1.x. Run Bump Version on the default branch or a release/X.Y.x branch."
+        )
     new = Version.parse(requested) if requested else propose_version(current, part, show)
     if new <= current:
         raise ReleaseError(f"{new} is not newer than the current version {current}.")
-    branch = RELEASE_BRANCH_RE.fullmatch(ref)
     if branch and (new.major, new.minor) != (int(branch[1]), int(branch[2])):
         line = f"{branch[1]}.{branch[2]}"
         raise ReleaseError(
@@ -585,7 +594,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BUMP_MY_VERSION,
         help="command that runs bump-my-version, split as a shell splits words",
     )
-    command.add_argument("--ref", default="", help="github.ref; on release/X.Y.x, only X.Y.Z")
+    command.add_argument(
+        "--ref",
+        default="",
+        help="github.ref; on release/X.Y.x, only X.Y.Z or X.Y.Z{a|b|rc}N; other release/* refused",
+    )
     command.set_defaults(func=cmd_next_version)
 
     command = commands.add_parser("bump-summary", help="Bump Version: the run's summary")

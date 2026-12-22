@@ -296,16 +296,39 @@ def test_choose_next_version_refuses_another_line_on_a_release_branch(part, requ
     [
         "refs/heads/main",
         "refs/heads/develop",
-        "refs/heads/release/v1",
-        "refs/heads/release/01.1.x",
-        "refs/heads/release/1.1.x/fix",
+        "refs/heads/releases/1.1.x",
+        "refs/heads/feature/release/1.1",
         "refs/tags/v1.0.0",
         "",
     ],
 )
-def test_choose_next_version_only_limits_release_x_y_x_branches(ref):
+def test_choose_next_version_does_not_limit_other_branches(ref):
     assert choose("1.1.0", "minor", ref=ref)[0] == "1.2.0"
     assert choose("1.1.0", "patch", "2.0.0", ref=ref)[0] == "2.0.0"
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "release/v1.1.x",
+        "release/1.1",
+        "release/1.1.x/fix",
+        "release/01.1.x",
+        "release/1.01.x",
+        "release/1.1.X",
+        "release/1.1.1",
+        "release/v1",
+        "release/",
+    ],
+)
+@pytest.mark.parametrize("part, requested", [("patch", ""), ("minor", ""), ("patch", "1.2.0")])
+def test_choose_next_version_refuses_other_release_branches(branch, part, requested):
+    error = (
+        f"{branch} is not a release/X.Y.x branch, such as release/1.1.x. "
+        "Run Bump Version on the default branch or a release/X.Y.x branch."
+    )
+    with pytest.raises(ReleaseError, match=re.escape(error)):
+        choose("1.1.0", part, requested, ref=f"refs/heads/{branch}")
 
 
 def test_read_current_version():
@@ -681,6 +704,12 @@ def test_cli_next_version_passes_ref_to_the_release_branch_check(repo, capsys):
     assert outputs(repo) == {}
     assert next_version("--part", "patch", "--ref", "refs/heads/release/1.1.x") == 0
     assert outputs(repo) == {"new-version": "1.1.1"}
+
+
+def test_cli_next_version_refuses_a_release_branch_that_is_not_release_x_y_x(repo, capsys):
+    assert next_version("--part", "patch", "--ref", "refs/heads/release/v1.1.x") == 1
+    assert "::error::release/v1.1.x is not a release/X.Y.x branch" in capsys.readouterr().out
+    assert outputs(repo) == {}
 
 
 def test_cli_next_version_refuses_a_non_canonical_answer(repo, capsys):

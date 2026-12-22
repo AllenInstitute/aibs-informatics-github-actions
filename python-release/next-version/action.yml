@@ -5,8 +5,9 @@ description: |
   the current version and works out the bump for part from the repository's own configuration,
   and then checks its answer. Refuses a version that is malformed or not canonical PEP 440, not
   newer than the current one, or already tagged; a final-release part while on a pre-release
-  (1.2.0a1 -> patch would skip 1.2.0); a pre-release part on a final release; and, when ref is
-  a release/X.Y.x branch, any version that is not X.Y.Z.
+  (1.2.0a1 -> patch would skip 1.2.0); a pre-release part on a final release; when ref is a
+  release/X.Y.x branch, a version outside the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N); and any
+  other release/* branch, such as release/v1.1.x or release/1.1.
   Needs the repository checked out, with its tags fetched, and bump-my-version installed.
   It does not check that bump-my-version can write the new version: after the bump, check that
   the tag it created is v<new-version> (see the python-release README).
@@ -23,7 +24,7 @@ inputs:
     required: false
     default: ".venv/bin/bump-my-version"
   ref:
-    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only X.Y.Z versions are allowed."
+    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only versions in the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N) are allowed. Any other release/* branch is refused."
     required: false
     default: ${{ github.ref }}
 outputs:
