@@ -27,7 +27,8 @@ Each `action.yml` documents its inputs and outputs.
   `uv sync` installs it there when bump-my-version is in the project's dependencies.
   bump-my-version reads the current version and works out `major`, `minor`, `patch`, `pre_n` and `pre_l` with the repository's configuration.
   `premajor`, `preminor` and `prepatch` give the first alpha of what `major`, `minor` or `patch` gives (`1.1.0` to `1.2.0a1`), and `release` drops the pre-release (`1.2.0rc2` to `1.2.0`).
-  `next-version` then refuses a version that is not canonical PEP 440 as above, so it refuses `1.1.0final2`, which bump-my-version gives for `pre_n` on `1.1.0`.
+  `next-version` then refuses a version that is not canonical PEP 440 as above.
+  For example, with `"{major}.{minor}"` as the last `serialize` format instead of `"{major}.{minor}.{patch}"`, bump-my-version gives `1.2` for `minor` on `1.1.0`, and `next-version` refuses it.
 - bump-my-version's defaults (an `X.Y.Z` pattern and format) only work for final releases.
   This configuration gives and writes every version these actions accept:
 
@@ -48,6 +49,7 @@ Each `action.yml` documents its inputs and outputs.
 - After `bump-my-version bump --new-version "$NEW_VERSION"`, the workflow must check that the tag bump-my-version created is exactly `v$NEW_VERSION`.
   `next-version` does not check that bump-my-version can write the version, and bump-my-version reports no error when it writes a different one.
   For example, a `parse` pattern without the pre-release parts makes it write and tag `1.2.0` when asked for `1.2.0a1`.
+  The check needs `tag = true` and `tag_name = "v{new_version}"` (bump-my-version's default) in `[tool.bumpversion]`, because otherwise bump-my-version creates no `v$NEW_VERSION` tag and the check fails.
   These two lines check the tag on the bump commit:
 
   ```bash

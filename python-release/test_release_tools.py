@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import importlib.util
 import json
 import re
 import shlex
@@ -546,7 +547,8 @@ def outputs(repo: Path) -> dict[str, str]:
 
 def real_bump_my_version() -> list[str]:
     """The installed bump-my-version (the dev dependency group has it), as a command."""
-    pytest.importorskip("bumpversion", reason="bump-my-version is not installed")
+    if importlib.util.find_spec("bumpversion") is None:
+        pytest.fail("bump-my-version is not installed: run the tests with `uv run pytest`.")
     return [sys.executable, "-m", "bumpversion"]
 
 
@@ -608,6 +610,22 @@ def test_cli_next_version(repo, capsys, current, part, expected):
 def test_cli_next_version_refuses(repo, capsys, args, error):
     assert next_version(*args) == 1
     assert error in capsys.readouterr().out
+    assert outputs(repo) == {}
+
+
+def test_cli_next_version_refuses_a_non_canonical_answer(repo, capsys):
+    # With "{major}.{minor}" as the last serialize format, bump-my-version gives 1.2 for minor.
+    pyproject = repo / "pyproject.toml"
+    text = pyproject.read_text()
+    assert json.dumps(SERIALIZE) in text
+    pyproject.write_text(
+        text.replace(json.dumps(SERIALIZE), json.dumps([SERIALIZE[0], "{major}.{minor}"]))
+    )
+    assert next_version("--part", "minor") == 1
+    assert (
+        "::error::bump-my-version bumps 1.1.0 by minor: '1.2' is not X.Y.Z"
+        in capsys.readouterr().out
+    )
     assert outputs(repo) == {}
 
 

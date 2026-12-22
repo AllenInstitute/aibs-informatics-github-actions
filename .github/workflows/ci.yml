@@ -47,6 +47,12 @@ jobs:
           uv run --frozen mypy
       - name: Test
         run: uv run --frozen pytest
+      # The calling repositories lock older bump-my-version releases than this repository's
+      # uv.lock, and the tests that run the real bump-my-version must pass with those too.
+      - name: Test with bump-my-version 1.2.6
+        run: uv run --frozen --with bump-my-version==1.2.6 pytest
+      - name: Test with bump-my-version 1.2.7
+        run: uv run --frozen --with bump-my-version==1.2.7 pytest
 
   # Runs each python-release action the way a calling repository does, against a small project
   # built at the workspace root, and checks its outputs.
@@ -87,8 +93,8 @@ jobs:
             git tag "$tag"
           done
           # next-version runs .venv/bin/bump-my-version by default, where `uv sync` puts it in
-          # the calling repositories. 1.2.6 is the version their uv.lock files pin; the python
-          # job tests the one in this repository's uv.lock.
+          # the calling repositories. Their uv.lock files lock 1.2.6 or 1.2.7; the python job
+          # tests both, and the one in this repository's uv.lock.
           uv venv -q .venv
           uv pip install -q --python .venv/bin/python bump-my-version==1.2.6
           mkdir dist
@@ -113,12 +119,29 @@ jobs:
         with:
           part: patch
           version: 1.2.0a1
-      - name: next-version (pre_n on a final release, must fail)
+      - name: next-version (pre_n on a final release, refused before asking bump-my-version)
         id: pre-n
         continue-on-error: true
         uses: ./actions/python-release/next-version
         with:
           part: pre_n
+      # With "{major}.{minor}" as the last serialize format, bump-my-version gives 1.2 for minor,
+      # which next-version must refuse as not canonical.
+      - name: Drop the patch number from the last serialize format
+        run: |
+          set -euo pipefail
+          cp pyproject.toml pyproject.toml.orig
+          sed -i 's/, "{major}.{minor}.{patch}"]/, "{major}.{minor}"]/' pyproject.toml
+          answer=$(.venv/bin/bump-my-version show --increment minor new_version)
+          [ "$answer" = 1.2 ] || { echo "::error::bump-my-version gives '$answer' for minor, not 1.2"; exit 1; }
+      - name: next-version (bump-my-version's non-canonical answer, must fail)
+        id: non-canonical
+        continue-on-error: true
+        uses: ./actions/python-release/next-version
+        with:
+          part: minor
+      - name: Restore the serialize format
+        run: mv pyproject.toml.orig pyproject.toml
       - name: bump-summary
         uses: ./actions/python-release/bump-summary
         with:
@@ -164,6 +187,7 @@ jobs:
           PREPATCH: ${{ steps.prepatch.outputs.new-version }}
           EXISTING: ${{ steps.existing.outcome }}
           PRE_N: ${{ steps.pre-n.outcome }}
+          NON_CANONICAL: ${{ steps.non-canonical.outcome }}
           VERSION: ${{ steps.describe.outputs.version }}
           VERSION_TAG: ${{ steps.describe.outputs.version-tag }}
           SHORT_VERSION: ${{ steps.describe.outputs.short-version }}
@@ -180,6 +204,7 @@ jobs:
           check "next-version (prepatch)" "$PREPATCH" 1.1.1a1
           check "next-version (existing tag)" "$EXISTING" failure
           check "next-version (pre_n on a final release)" "$PRE_N" failure
+          check "next-version (non-canonical answer)" "$NON_CANONICAL" failure
           check "describe-tag version" "$VERSION" 1.2.0rc1
           check "describe-tag version-tag" "$VERSION_TAG" v1.2.0rc1
           check "describe-tag short-version" "$SHORT_VERSION" 1.2
