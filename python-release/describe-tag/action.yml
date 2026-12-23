@@ -1,0 +1,38 @@
+name: Read the release tag
+
+description: |
+  Fails unless the workflow runs from a release tag (vX.Y.Z or vX.Y.Z{a|b|rc}N), and returns
+  what the tag means. Needs no checkout.
+inputs:
+  tag:
+    description: "The ref name, normally github.ref_name"
+    required: false
+    default: ${{ github.ref_name }}
+  ref-type:
+    description: "The ref type, normally github.ref_type"
+    required: false
+    default: ${{ github.ref_type }}
+outputs:
+  version:
+    description: "The version, without the v (1.2.0a1)"
+    value: ${{ steps.run.outputs.version }}
+  version-tag:
+    description: "The tag (v1.2.0a1)"
+    value: ${{ steps.run.outputs.version-tag }}
+  short-version:
+    description: "X.Y, as the versioned docs name it (1.2)"
+    value: ${{ steps.run.outputs.short-version }}
+  is-prerelease:
+    description: "'true' for a pre-release tag"
+    value: ${{ steps.run.outputs.is-prerelease }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Read the release tag
+      id: run
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        REF_TYPE: ${{ inputs.ref-type }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" describe-tag "$TAG" --ref-type "$REF_TYPE"

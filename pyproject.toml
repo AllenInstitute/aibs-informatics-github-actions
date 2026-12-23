@@ -1,0 +1,29 @@
+# Tooling for the Python code in this repository (python-release/release_tools.py and its tests).
+# This repository is not a Python package; nothing here is installed by the actions.
+[project]
+name = "aibs-informatics-github-actions"
+version = "0"
+requires-python = ">=3.11"
+
+[dependency-groups]
+# bump-my-version: for the tests that run next-version with the real bump-my-version.
+dev = ["bump-my-version", "mypy", "packaging", "pytest", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 99
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["python-release"]
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+addopts = ["-ra"]
+testpaths = ["python-release"]

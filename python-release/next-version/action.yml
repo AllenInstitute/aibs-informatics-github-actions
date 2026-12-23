@@ -1,0 +1,46 @@
+name: Work out the next version
+
+description: |
+  The version Bump Version bumps to. Runs the calling repository's bump-my-version, which reads
+  the current version and works out the bump for part from the repository's own configuration,
+  and then checks its answer. Refuses a version that is malformed or not canonical PEP 440, not
+  newer than the current one, or already tagged; a final-release part while on a pre-release
+  (1.2.0a1 -> patch would skip 1.2.0); a pre-release part on a final release; when ref is a
+  release/X.Y.x branch, a version outside the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N); and any
+  other release/* branch, such as release/v1.1.x or release/1.1.
+  Needs the repository checked out, with its tags fetched, and bump-my-version installed.
+  It does not check that bump-my-version can write the new version: after the bump, check that
+  the tag it created is v<new-version> (see the python-release README).
+inputs:
+  part:
+    description: "major, minor, patch, premajor, preminor, prepatch, pre_n, pre_l or release. Ignored when version is set."
+    required: true
+  version:
+    description: "Exact new version (X.Y.Z or X.Y.Z{a|b|rc}N), instead of part"
+    required: false
+    default: ""
+  bump-my-version:
+    description: "Command that runs bump-my-version in the workspace, split into words as a shell would split it (no variable expansion). The default is where `uv sync` installs it."
+    required: false
+    default: ".venv/bin/bump-my-version"
+  ref:
+    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only versions in the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N) are allowed. Any other release/* branch is refused. Pass the full ref (github.ref); a short name such as github.ref_name is refused."
+    required: false
+    default: ${{ github.ref }}
+outputs:
+  new-version:
+    description: "The new version, e.g. 1.2.0a1"
+    value: ${{ steps.run.outputs.new-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Work out the next version
+      id: run
+      shell: bash
+      env:
+        PART: ${{ inputs.part }}
+        VERSION_INPUT: ${{ inputs.version }}
+        BUMP_MY_VERSION: ${{ inputs.bump-my-version }}
+        REF: ${{ inputs.ref }}
+      run: python3 "$GITHUB_ACTION_PATH/../release_tools.py" next-version --part "$PART" --version "$VERSION_INPUT" --bump-my-version "$BUMP_MY_VERSION" --ref "$REF"
