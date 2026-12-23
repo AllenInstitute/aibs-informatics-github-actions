@@ -72,6 +72,50 @@ Within one major version:
 - Before an input, output or behavior is removed in the next major version, the action prints a `::warning::` about it for at least one release.
 - A breaking redesign of one action goes into a new directory, instead of a new major version for the whole repository.
 
+## Releasing
+
+Releases are cut by hand from `main`, after the pull request with the changes has merged.
+You need to be on the bypass list of the `Release tags` ruleset, because it restricts creating and updating `v*` tags.
+
+1. Find the merge commit to release, and check it is the one you expect:
+
+   ```bash
+   git fetch origin --tags --force
+   sha=$(gh pr view <number> --json mergeCommit --jq .mergeCommit.oid)
+   git log -1 --format='%h %s' "$sha"
+   ```
+
+   To release the head of `main` instead, use `sha=$(git rev-parse origin/main)`.
+
+2. Pick a version by the rules in [Versioning](#versioning), newer than the latest release:
+
+   ```bash
+   git tag -l 'v*.*.*' --sort=-v:refname | head -n 1
+   version=1.0.0
+   ```
+
+3. Tag the commit, move the floating major tag to it, and push both:
+
+   ```bash
+   major="v${version%%.*}"
+   git tag -a "v$version" -m "v$version" "$sha"
+   git tag -f "$major" "$sha"
+   git push origin "refs/tags/v$version"
+   git push --force origin "refs/tags/$major"
+   ```
+
+   Only the floating `vX` tag ever moves.
+   Never move or delete a `vX.Y.Z` tag after pushing it.
+
+4. Create the GitHub release:
+
+   ```bash
+   gh release create "v$version" --verify-tag --generate-notes
+   ```
+
+5. Update the callers' pins to the new commit, with the version in the comment: `@<sha> # v1.0.0`.
+   Dependabot does this in repositories that enable its `github-actions` ecosystem.
+
 ## Contributing
 
 Open a pull request against `main`.
