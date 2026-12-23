@@ -64,6 +64,8 @@ Each `action.yml` documents its inputs and outputs.
 - The runner has `python3` 3.11 or newer, as `ubuntu-latest` does.
   The script uses only the standard library, so the actions need no install step of their own.
 - `check-release` deletes release assets, so its job needs `contents: write`.
+  It also cannot tell a failed upload from one that a concurrent run for the same tag is still making, and deletes both.
+  So run Release in a concurrency group keyed on the tag, with `cancel-in-progress: false`, as the AIBS Informatics repositories do.
 
 ## Example
 

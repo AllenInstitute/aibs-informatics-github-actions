@@ -319,6 +319,8 @@ def test_choose_next_version_does_not_limit_other_branches(ref):
         "release/1.1.1",
         "release/v1",
         "release/",
+        "Release/1.1.x",
+        "RELEASE/1.1.x",
     ],
 )
 @pytest.mark.parametrize("part, requested", [("patch", ""), ("minor", ""), ("patch", "1.2.0")])
@@ -329,6 +331,18 @@ def test_choose_next_version_refuses_other_release_branches(branch, part, reques
     )
     with pytest.raises(ReleaseError, match=re.escape(error)):
         choose("1.1.0", part, requested, ref=f"refs/heads/{branch}")
+
+
+@pytest.mark.parametrize(
+    "ref", ["release/1.1.x", "Release/1.1.x", "main", "heads/release/1.1.x", "v1.0.0"]
+)
+def test_choose_next_version_refuses_a_ref_that_is_not_a_full_ref(ref):
+    error = (
+        f"'{ref}' is not a full git ref. Pass github.ref (for example "
+        "refs/heads/release/1.1.x), not github.ref_name."
+    )
+    with pytest.raises(ReleaseError, match=re.escape(error)):
+        choose("1.1.0", "patch", ref=ref)
 
 
 def test_read_current_version():
@@ -709,6 +723,12 @@ def test_cli_next_version_passes_ref_to_the_release_branch_check(repo, capsys):
 def test_cli_next_version_refuses_a_release_branch_that_is_not_release_x_y_x(repo, capsys):
     assert next_version("--part", "patch", "--ref", "refs/heads/release/v1.1.x") == 1
     assert "::error::release/v1.1.x is not a release/X.Y.x branch" in capsys.readouterr().out
+    assert outputs(repo) == {}
+
+
+def test_cli_next_version_refuses_a_short_ref(repo, capsys):
+    assert next_version("--part", "minor", "--ref", "release/1.1.x") == 1
+    assert "::error::'release/1.1.x' is not a full git ref" in capsys.readouterr().out
     assert outputs(repo) == {}
 
 

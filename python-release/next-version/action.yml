@@ -24,7 +24,7 @@ inputs:
     required: false
     default: ".venv/bin/bump-my-version"
   ref:
-    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only versions in the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N) are allowed. Any other release/* branch is refused."
+    description: "The branch Bump Version runs on. On release/X.Y.x (refs/heads/release/X.Y.x), only versions in the X.Y line (X.Y.Z or X.Y.Z{a|b|rc}N) are allowed. Any other release/* branch is refused. Pass the full ref (github.ref); a short name such as github.ref_name is refused."
     required: false
     default: ${{ github.ref }}
 outputs:

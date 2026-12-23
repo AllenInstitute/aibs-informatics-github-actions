@@ -210,11 +210,19 @@ def choose_next_version(
     Refuses a version that is not newer than current under PEP 440 ordering, so a bump never
     goes backwards; one outside X.Y when ref is a release/X.Y.x branch, so a maintenance
     branch never releases the next minor or major version; and one whose tag already exists.
-    Refuses any other release/* branch, such as release/v1.1.x or release/1.1, so a
-    misnamed maintenance branch cannot skip that check.
+    Refuses any other release/* branch, such as release/v1.1.x, release/1.1 or Release/1.1.x,
+    so a misnamed maintenance branch cannot skip that check. ref must be a full ref
+    (github.ref); a short name such as release/1.1.x (github.ref_name) is refused for the
+    same reason. An empty ref, as from a local run, has no branch to check.
     """
+    if ref and not ref.startswith("refs/"):
+        raise ReleaseError(
+            f"'{ref}' is not a full git ref. Pass github.ref (for example "
+            "refs/heads/release/1.1.x), not github.ref_name."
+        )
     branch = RELEASE_BRANCH_RE.fullmatch(ref)
-    if ref.startswith(RELEASE_BRANCH_PREFIX) and not branch:
+    # Case-insensitive, so refs/heads/Release/1.1.x is refused rather than left unchecked.
+    if ref.lower().startswith(RELEASE_BRANCH_PREFIX) and not branch:
         raise ReleaseError(
             f"{ref.removeprefix('refs/heads/')} is not a release/X.Y.x branch, such as "
             "release/1.1.x. Run Bump Version on the default branch or a release/X.Y.x branch."
